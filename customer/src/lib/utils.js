@@ -133,3 +133,8 @@ export function docsLabelForProduct(product) {
   if (count <= 6) return "Passport, Photo + financial docs";
   return `${count} documents required`;
 }
+
+export function formatINR(amount) {
+  const num = Number(amount || 0);
+  return '₹' + num.toLocaleString('en-IN');
+}
