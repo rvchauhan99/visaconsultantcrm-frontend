@@ -7,7 +7,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { PageHeader } from "@/components/ui/page-header";
 import { CrmButton } from "@/components/ui/crm-button";
 import { CrmCard } from "@/components/ui/crm-card";
-import { CrmField } from "@/components/ui/crm-field";
+import { CrmField, CrmInput } from "@/components/ui/crm-field";
 import { CountrySelect, ConsultantSelect, ProductSelect, PassportProductSelect } from "@/components/forms/selects";
 import {
   SERVICE_TYPE_OPTIONS,
@@ -21,7 +21,7 @@ import { PaginatedTable } from "@/components/ui/paginated-table";
 import { Segmented } from "@/components/ui/segmented";
 import { useListQueryState, unwrapListResponse } from "@/hooks/useListQueryState";
 import Stamp from "@/components/Stamp";
-import { cn } from "@/lib/utils";
+import { cn, apiErrorMessage } from "@/lib/utils";
 import AddLeadFollowUpForm, { FOLLOW_UP_OUTCOMES } from "@/components/crm/AddLeadFollowUpForm";
 
 const STATUS_TONE = {
@@ -95,6 +95,13 @@ function isOverdue(iso) {
   return new Date(iso).getTime() < Date.now();
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Backend matches customers on the last 10 digits.
+function hasUsablePhone(phone) {
+  return (String(phone || "").replace(/\D/g, "").length) >= 10;
+}
+
 export default function Leads() {
   const nav = useNavigate();
   const [searchParams] = useSearchParams();
@@ -119,6 +126,8 @@ export default function Leads() {
   const [convertProductId, setConvertProductId] = useState(null);
   const [convertPassportProductId, setConvertPassportProductId] = useState(null);
   const [convertOrderDetails, setConvertOrderDetails] = useState({});
+  const [convertEmail, setConvertEmail] = useState("");
+  const [convertError, setConvertError] = useState("");
   const [drawer, setDrawer] = useState(null); // { lead, follow_ups }
 
   const load = useCallback(() => {
@@ -144,13 +153,22 @@ export default function Leads() {
     setConvertProductId(sd.visa_product_id || null);
     setConvertPassportProductId(sd.passport_product_id || null);
     setConvertOrderDetails(sd || emptyServiceDetails(lead.service_type || "visa"));
+    setConvertEmail(lead.email || "");
+    setConvertError("");
     setConvertModal(lead);
   };
 
+  const convertEmailTrimmed = convertEmail.trim();
+  const convertEmailInvalid = !!convertEmailTrimmed && !EMAIL_RE.test(convertEmailTrimmed);
+  const convertMissingContact = !!convertModal && !convertEmailTrimmed && !hasUsablePhone(convertModal.phone);
+
   const convertLead = async () => {
     if (!convertModal?.id) return;
+    if (convertEmailInvalid || convertMissingContact) return;
+    setConvertError("");
     const st = convertModal.service_type || "visa";
     const body = { create_case: true, create_order: true };
+    if (convertEmailTrimmed) body.email = convertEmailTrimmed;
     if (st === "visa") {
       if (!convertProductId) {
         toast.error("Select a visa product to convert");
@@ -178,7 +196,9 @@ export default function Leads() {
       else if (r.data?.service_order_id) nav("/service-orders");
       else load();
     } catch (err) {
-      toast.error(err.response?.data?.detail || "Convert failed");
+      const msg = apiErrorMessage(err, "Convert failed");
+      setConvertError(msg);
+      toast.error(msg);
     } finally {
       setConverting(null);
     }
@@ -651,6 +671,30 @@ export default function Leads() {
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <CrmField
+                label="Customer email"
+                error={convertEmailInvalid ? "Enter a valid email or leave it blank" : null}
+                hint={convertModal.email ? null : "Optional. Customer will be matched by phone."}
+              >
+                <CrmInput
+                  type="email"
+                  value={convertEmail}
+                  onChange={(e) => setConvertEmail(e.target.value)}
+                  placeholder="name@example.com"
+                  autoComplete="off"
+                  data-testid="lead-convert-email"
+                />
+              </CrmField>
+              <CrmField label="Phone">
+                <CrmInput value={convertModal.phone || ""} readOnly disabled placeholder="No phone on lead" />
+              </CrmField>
+            </div>
+            {convertMissingContact && (
+              <p className="text-[11px] text-danger rounded-lg border border-danger/30 bg-danger/5 px-3 py-2" data-testid="lead-convert-missing-contact">
+                This lead has no phone number. Add an email above, or add a phone to the lead, to convert it.
+              </p>
+            )}
             {(convertModal.service_type || "visa") === "visa" && (
               <CrmField label="Visa product" required>
                 <ProductSelect
@@ -684,9 +728,21 @@ export default function Leads() {
                 onChange={setConvertOrderDetails}
               />
             )}
+            {convertError && (
+              <p className="text-[11px] text-danger font-medium rounded-lg border border-danger/30 bg-danger/5 px-3 py-2" data-testid="lead-convert-error">
+                {convertError}
+              </p>
+            )}
             <div className="flex justify-end gap-2">
               <CrmButton variant="outline" size="sm" onClick={() => setConvertModal(null)}>Cancel</CrmButton>
-              <CrmButton variant="solid" size="sm" loading={!!converting} onClick={convertLead} data-testid="lead-convert-confirm">
+              <CrmButton
+                variant="solid"
+                size="sm"
+                loading={!!converting}
+                disabled={!!converting || convertEmailInvalid || convertMissingContact}
+                onClick={convertLead}
+                data-testid="lead-convert-confirm"
+              >
                 {SIMPLE_SERVICE_TYPES.has(convertModal.service_type) ? "Convert to order" : "Convert to case"}
               </CrmButton>
             </div>
@@ -703,7 +759,9 @@ export default function Leads() {
               <div>
                 <div className="text-[10px] uppercase tracking-widest text-ink-muted font-mono">Lead</div>
                 <h3 className="text-lg font-semibold text-ink">{drawer.lead.full_name}</h3>
-                <div className="text-xs text-ink-muted font-mono">{drawer.lead.email} · {drawer.lead.phone || "—"}</div>
+                <div className="text-xs text-ink-muted font-mono">
+                  {[drawer.lead.email, drawer.lead.phone].filter(Boolean).join(" · ") || "—"}
+                </div>
               </div>
               <button type="button" onClick={() => setDrawer(null)}><X className="w-4 h-4 text-ink-muted" /></button>
             </div>
@@ -712,6 +770,7 @@ export default function Leads() {
               <Stamp tone="teal" size="sm">
                 {SERVICE_TYPE_LABELS[drawer.lead.service_type] || drawer.lead.service_type || "Visa"}
               </Stamp>
+              {!drawer.lead.email && <Stamp tone="muted" size="sm">No email</Stamp>}
               {drawer.lead.last_follow_up_outcome && (
                 <Stamp tone={OUTCOME_TONE[drawer.lead.last_follow_up_outcome] || "muted"} size="sm">
                   {drawer.lead.last_follow_up_outcome}
@@ -816,7 +875,7 @@ function LeadCard({ lead, onDragStart, selected, onToggleSelect, onConvert, onOp
         </div>
 
         <div className="flex flex-col gap-1 mb-2 text-xs text-ink-muted">
-          <span className="truncate">{lead.email}</span>
+          {lead.email ? <span className="truncate">{lead.email}</span> : null}
           <span>{lead.phone}</span>
         </div>
 
@@ -824,6 +883,9 @@ function LeadCard({ lead, onDragStart, selected, onToggleSelect, onConvert, onOp
           <Stamp tone="teal" size="sm">
             {SERVICE_TYPE_LABELS[lead.service_type] || lead.service_type || "Visa"}
           </Stamp>
+          {!lead.email && (
+            <Stamp tone="muted" size="sm" data-testid={`lead-no-email-${lead.id}`}>No email</Stamp>
+          )}
           {lead.last_follow_up_outcome && (
             <Stamp tone={OUTCOME_TONE[lead.last_follow_up_outcome] || "muted"} size="sm">
               {lead.last_follow_up_outcome}

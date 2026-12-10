@@ -48,7 +48,7 @@ flowchart TD
 ```
 
 **Key files:**
-- `LeadCreate.jsx`, `Leads.jsx` — `POST /crm/leads`, convert
+- `LeadCreate.jsx`, `Leads.jsx` — `POST /crm/leads`, convert (dialog has optional **Customer email**; phone-only leads convert and match the customer by phone; **No email** tag on cards and drawer; errors shown inline)
 - `LeadFollowUps.jsx` — follow-up logging
 - `Pipeline.jsx` — stage drag → `PATCH /crm/cases/:id/stage`
 - `CaseDetail.jsx` — docs, tasks, decision
