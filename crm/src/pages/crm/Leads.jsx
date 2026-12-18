@@ -1,21 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import api from "@/lib/api";
-import { UserPlus, LayoutGrid, List, RefreshCw, BarChart2, PhoneCall, X } from "lucide-react";
+import api, { getUser } from "@/lib/api";
+import { UserPlus, LayoutGrid, List, RefreshCw, BarChart2, PhoneCall, X, ExternalLink, Pencil } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { PageHeader } from "@/components/ui/page-header";
 import { CrmButton } from "@/components/ui/crm-button";
-import { CrmCard } from "@/components/ui/crm-card";
-import { CrmField, CrmInput } from "@/components/ui/crm-field";
-import { CountrySelect, ConsultantSelect, ProductSelect, PassportProductSelect } from "@/components/forms/selects";
-import {
-  SERVICE_TYPE_OPTIONS,
-  SERVICE_TYPE_LABELS,
-  SIMPLE_SERVICE_TYPES,
-  emptyServiceDetails,
-} from "@/lib/leadServiceSchemas";
-import ServiceSectionFields from "@/components/crm/ServiceSectionFields";
+import { CountrySelect, ConsultantSelect } from "@/components/forms/selects";
+import { SERVICE_TYPE_OPTIONS, SERVICE_TYPE_LABELS, LANGUAGE_OPTIONS } from "@/lib/leadServiceSchemas";
+import LeadConvertModal from "@/components/crm/LeadConvertModal";
+import MarkLostDialog from "@/components/crm/MarkLostDialog";
+import CloseLeadDialog from "@/components/crm/CloseLeadDialog";
+import { LEAD_SOURCE_OPTIONS } from "@/components/crm/LeadForm";
+import { INR } from "@/lib/productPricing";
 import { FilterPanel } from "@/components/ui/filter-panel";
 import { PaginatedTable } from "@/components/ui/paginated-table";
 import { Segmented } from "@/components/ui/segmented";
@@ -30,6 +27,7 @@ const STATUS_TONE = {
   qualified: "success",
   converted: "gold",
   lost: "danger",
+  closed: "success",
 };
 
 const OUTCOME_TONE = {
@@ -50,7 +48,9 @@ const STAGE_LABELS = {
   qualified: "Qualified",
   converted: "Converted",
   lost: "Lost",
+  closed: "Closed",
 };
+// Board columns. "closed" (work completed) lives in its own admin-only tab, not on the board.
 const ACTIVE_STAGES = ["new", "contacted", "qualified", "converted", "lost"];
 
 const FILTER_KEYS = [
@@ -95,11 +95,15 @@ function isOverdue(iso) {
   return new Date(iso).getTime() < Date.now();
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function optionLabel(options, v) {
+  return options.find((o) => o.value === v)?.label || v;
+}
 
-// Backend matches customers on the last 10 digits.
-function hasUsablePhone(phone) {
-  return (String(phone || "").replace(/\D/g, "").length) >= 10;
+/** Plain click opens the quick preview; Ctrl/Cmd/middle click follows the link to the full page. */
+function previewOrFollow(e, openPreview) {
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;
+  e.preventDefault();
+  openPreview();
 }
 
 export default function Leads() {
@@ -113,7 +117,6 @@ export default function Leads() {
   const [leads, setLeads] = useState([]);
   const [meta, setMeta] = useState({ total: 0 });
   const [loading, setLoading] = useState(true);
-  const [converting, setConverting] = useState(null);
 
   // New Features State
   const [viewMode, setViewMode] = useState("board");
@@ -123,17 +126,23 @@ export default function Leads() {
   const [dragOverStage, setDragOverStage] = useState("");
   const [fuModal, setFuModal] = useState(null); // { lead, forcedStatus }
   const [convertModal, setConvertModal] = useState(null);
-  const [convertProductId, setConvertProductId] = useState(null);
-  const [convertPassportProductId, setConvertPassportProductId] = useState(null);
-  const [convertOrderDetails, setConvertOrderDetails] = useState({});
-  const [convertEmail, setConvertEmail] = useState("");
-  const [convertError, setConvertError] = useState("");
   const [drawer, setDrawer] = useState(null); // { lead, follow_ups }
+  const [lostModal, setLostModal] = useState(null);
+  const [closeModal, setCloseModal] = useState(null);
+  const isAdmin = Boolean(getUser()?.unrestricted_scope);
+  const [tab, setTab] = useState("pipeline"); // "pipeline" | "closed" (admin only)
+  const closedTab = isAdmin && tab === "closed";
+  const effectiveView = closedTab ? "list" : viewMode;
 
   const load = useCallback(() => {
     setLoading(true);
     const params = { ...list.apiParams };
-    if (viewMode === "board") {
+    if (closedTab) {
+      params.status = "closed";
+    } else if (!params.status) {
+      params.status = ACTIVE_STAGES.join(","); // keep closed leads out of the pipeline
+    }
+    if (effectiveView === "board") {
       params.limit = 500; // Load more for board view
     }
     api.get("/crm/leads", { params })
@@ -144,64 +153,13 @@ export default function Leads() {
       })
       .catch(() => { toast.error("Could not load leads"); setLeads([]); })
       .finally(() => setLoading(false));
-  }, [list.apiParams, viewMode]);
+  }, [list.apiParams, effectiveView, closedTab]);
 
   useEffect(() => { load(); }, [load]);
 
   const openConvert = (lead) => {
-    const sd = lead.service_details || {};
-    setConvertProductId(sd.visa_product_id || null);
-    setConvertPassportProductId(sd.passport_product_id || null);
-    setConvertOrderDetails(sd || emptyServiceDetails(lead.service_type || "visa"));
-    setConvertEmail(lead.email || "");
-    setConvertError("");
+    setFuModal(null);
     setConvertModal(lead);
-  };
-
-  const convertEmailTrimmed = convertEmail.trim();
-  const convertEmailInvalid = !!convertEmailTrimmed && !EMAIL_RE.test(convertEmailTrimmed);
-  const convertMissingContact = !!convertModal && !convertEmailTrimmed && !hasUsablePhone(convertModal.phone);
-
-  const convertLead = async () => {
-    if (!convertModal?.id) return;
-    if (convertEmailInvalid || convertMissingContact) return;
-    setConvertError("");
-    const st = convertModal.service_type || "visa";
-    const body = { create_case: true, create_order: true };
-    if (convertEmailTrimmed) body.email = convertEmailTrimmed;
-    if (st === "visa") {
-      if (!convertProductId) {
-        toast.error("Select a visa product to convert");
-        return;
-      }
-      body.visa_product_id = convertProductId;
-    } else if (st === "passport") {
-      if (!convertPassportProductId) {
-        toast.error("Select a passport product to convert");
-        return;
-      }
-      body.passport_product_id = convertPassportProductId;
-      body.create_order = false;
-    } else if (SIMPLE_SERVICE_TYPES.has(st)) {
-      body.create_case = false;
-      body.service_details = convertOrderDetails;
-    }
-    setConverting(convertModal.id);
-    try {
-      const r = await api.post(`/crm/leads/${convertModal.id}/convert`, body);
-      toast.success("Lead converted");
-      setConvertModal(null);
-      setFuModal(null);
-      if (r.data?.case_id) nav(`/cases/${r.data.case_id}`);
-      else if (r.data?.service_order_id) nav("/service-orders");
-      else load();
-    } catch (err) {
-      const msg = apiErrorMessage(err, "Convert failed");
-      setConvertError(msg);
-      toast.error(msg);
-    } finally {
-      setConverting(null);
-    }
   };
 
   const openDrawer = async (leadId) => {
@@ -216,19 +174,24 @@ export default function Leads() {
   const bulkReassign = async () => {
     if (!bulkConsultant || selected.size === 0) return;
     setBulkBusy(true);
-    let success = 0;
-    for (const id of selected) {
-      try {
-        await api.patch(`/crm/leads/${id}`, { assigned_to: bulkConsultant });
-        success++;
-      } catch (err) {
-        console.error(err);
-      }
+    try {
+      const r = await api.post("/crm/leads/bulk-assign", {
+        ids: Array.from(selected),
+        assigned_to: bulkConsultant,
+      });
+      const { updated = 0, matched = 0 } = r.data || {};
+      const skipped = selected.size - matched;
+      toast.success(
+        `Reassigned ${updated} lead${updated === 1 ? "" : "s"}`
+        + (skipped > 0 ? ` · ${skipped} outside your team skipped` : ""),
+      );
+      setSelected(new Set());
+      load();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, "Bulk reassign failed"));
+    } finally {
+      setBulkBusy(false);
     }
-    toast.success(`Reassigned ${success} leads`);
-    setBulkBusy(false);
-    setSelected(new Set());
-    load();
   };
 
   // Drag and Drop — requires follow-up modal (no silent status PATCH)
@@ -247,8 +210,21 @@ export default function Leads() {
     if (!id) return;
     const lead = leads.find((l) => l.id === id);
     if (!lead || lead.status === stage) return;
-    if (lead.status === "converted" || lead.status === "lost") {
-      toast.error("Terminal leads cannot be moved");
+    if (lead.status === "closed") {
+      toast.error("Closed leads cannot be moved");
+      return;
+    }
+    if (stage === "lost") {
+      // Converted → lost cancels linked work; any lead can be marked lost with a reason.
+      setLostModal(lead);
+      return;
+    }
+    if (lead.status === "converted") {
+      toast.error("Converted leads can only be marked lost or closed");
+      return;
+    }
+    if (lead.status === "lost") {
+      toast.error("Lost leads cannot be moved");
       return;
     }
     setFuModal({ lead, forcedStatus: stage });
@@ -258,6 +234,7 @@ export default function Leads() {
     const map = { new: [], contacted: [], qualified: [], converted: [], lost: [] };
     leads.forEach((l) => {
       const s = l.status || "new";
+      if (s === "closed") return;
       if (map[s]) map[s].push(l);
       else map.new.push(l);
     });
@@ -348,9 +325,14 @@ export default function Leads() {
       key: "full_name",
       label: "Name",
       render: (row) => (
-        <button type="button" className="font-medium text-navy hover:underline text-left" onClick={() => openDrawer(row.id)}>
+        <Link
+          to={`/leads/${row.id}`}
+          className="font-medium text-navy hover:underline text-left"
+          onClick={(e) => previewOrFollow(e, () => openDrawer(row.id))}
+          data-testid={`lead-name-${row.id}`}
+        >
           {row.full_name || row.name || "—"}
-        </button>
+        </Link>
       ),
     },
     { key: "email", label: "Email", render: (row) => <span className="font-mono text-xs">{row.email || "—"}</span> },
@@ -392,6 +374,17 @@ export default function Leads() {
       ),
     },
     {
+      key: "assigned_name",
+      label: "Executive",
+      sortable: false,
+      render: (row) => <span className="text-xs">{row.assigned_name || "—"}</span>,
+    },
+    {
+      key: "created_at",
+      label: "Created",
+      render: (row) => <span className="font-mono text-[11px]">{formatDue(row.created_at) || "—"}</span>,
+    },
+    {
       key: "status",
       label: "Status",
       render: (row) => (
@@ -411,17 +404,53 @@ export default function Leads() {
           <CrmButton variant="ghost" size="sm" onClick={() => setFuModal({ lead: row, forcedStatus: null })}>
             Log FU
           </CrmButton>
-          {row.status !== "converted" ? (
+          {isAdmin && row.status !== "closed" ? (
+            <CrmButton variant="ghost" size="sm" onClick={() => setCloseModal(row)} data-testid={`lead-close-${row.id}`}>
+              Close
+            </CrmButton>
+          ) : null}
+          {!["converted", "closed", "lost"].includes(row.status) ? (
             <CrmButton
               variant="outline"
               size="sm"
-              loading={converting === row.id}
               onClick={() => openConvert(row)}
               data-testid={`lead-convert-${row.id}`}
             >
               Convert
             </CrmButton>
           ) : null}
+        </div>
+      ),
+    },
+  ];
+
+  const closedColumns = [
+    ...columns.filter((c) => !["next_follow_up_at", "last_follow_up_outcome", "_actions"].includes(c.key)),
+    {
+      key: "closed_at",
+      label: "Closed",
+      sortable: false,
+      render: (row) => <span className="font-mono text-[11px]">{formatDue(row.closed_at) || "—"}</span>,
+    },
+    {
+      key: "close_mode",
+      label: "How",
+      sortable: false,
+      render: (row) => (
+        <span className="text-xs" title={row.close_note || ""}>
+          {row.close_mode === "auto" ? "Auto (work done)" : row.close_mode === "manual" ? "Manual" : "—"}
+        </span>
+      ),
+    },
+    {
+      key: "_links",
+      label: "Work",
+      sortable: false,
+      render: (row) => (
+        <div className="flex gap-2 text-xs">
+          {row.case_id ? <Link to={`/cases/${row.case_id}`} className="text-teal hover:underline">Case</Link> : null}
+          {row.service_order_id ? <Link to="/service-orders" className="text-teal hover:underline">Order</Link> : null}
+          {!row.case_id && !row.service_order_id ? "—" : null}
         </div>
       ),
     },
@@ -444,7 +473,7 @@ export default function Leads() {
   );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-65px)] p-4 overflow-hidden">
+    <div className="flex flex-col h-[calc(100vh-65px)] p-4 overflow-hidden min-w-0 w-full">
       <PageHeader
         label="Sales"
         title="Leads"
@@ -454,7 +483,7 @@ export default function Leads() {
             <CrmButton variant="outline" size="sm" onClick={() => nav("/follow-ups")}>
               <PhoneCall className="w-3.5 h-3.5" /> Follow-ups desk
             </CrmButton>
-            <div className="flex p-1 rounded-full bg-surface-muted/50 border border-border backdrop-blur-sm gap-1">
+            {!closedTab && <div className="flex p-1 rounded-full bg-surface-muted/50 border border-border backdrop-blur-sm gap-1">
               <button
                 type="button"
                 onClick={() => setViewMode("board")}
@@ -471,7 +500,7 @@ export default function Leads() {
                 {viewMode === "list" && <motion.div layoutId="leadsViewMode" className="absolute inset-0 bg-navy rounded-full shadow-[0_2px_8px_rgba(15,40,32,0.25)]" initial={false} transition={{ type: "spring", stiffness: 500, damping: 35 }} />}
                 <List className="w-4 h-4 relative z-10" />
               </button>
-            </div>
+            </div>}
             <CrmButton
               variant="outline"
               size="sm"
@@ -507,7 +536,18 @@ export default function Leads() {
         />
 
         <div className="mb-3 flex flex-wrap items-center gap-3">
-          <Segmented
+          {isAdmin && (
+            <Segmented
+              value={tab}
+              onChange={(v) => { setSelected(new Set()); setTab(v); }}
+              segments={[
+                { value: "pipeline", label: "Pipeline" },
+                { value: "closed", label: "Closed" },
+              ]}
+              testId="leads-tab"
+            />
+          )}
+          {!closedTab && <Segmented
             value={list.filters.due || ""}
             onChange={(v) => list.setFilters({ due: v })}
             segments={[
@@ -517,8 +557,8 @@ export default function Leads() {
               { value: "upcoming", label: "Upcoming" },
             ]}
             testId="leads-due-presets"
-          />
-          {viewMode === "board" && (
+          />}
+          {effectiveView === "board" && (
             <Segmented
               value={serviceBoardSegment(list.filters.service_type || "")}
               onChange={(v) => list.setFilters({ service_type: serviceFilterForSegment(v) })}
@@ -529,13 +569,15 @@ export default function Leads() {
         </div>
       </div>
 
-      {viewMode === "list" ? (
+      {effectiveView === "list" ? (
         <div className="flex-1 overflow-auto bg-surface-card rounded-lg border border-border">
           <PaginatedTable
-            columns={columns}
+            columns={closedTab ? closedColumns : columns}
             data={leads}
             loading={loading}
-            empty={{ title: "No leads yet", description: "Create a lead to start tracking inquiries." }}
+            empty={closedTab
+              ? { title: "No closed leads", description: "Leads close automatically when their case or order is completed." }
+              : { title: "No leads yet", description: "Create a lead to start tracking inquiries." }}
             page={list.page}
             limit={list.limit}
             total={meta.total || 0}
@@ -547,20 +589,20 @@ export default function Leads() {
             serverSort
             rowTestId={(row) => `lead-row-${row.id}`}
             testId="leads-table"
-            selectable={true}
+            selectable={!closedTab}
             selectedIds={selected}
             onSelectionChange={setSelected}
             bulkActions={bulkActions}
           />
         </div>
       ) : loading ? (
-        <div className="flex gap-4 min-w-max flex-1 overflow-hidden px-1">
+        <div className="flex gap-4 w-full min-w-0 flex-1 overflow-hidden px-1">
           {ACTIVE_STAGES.map((s) => (
             <div key={s} className="kanban-col w-[320px] h-full rounded-2xl bg-gradient-to-b from-surface-muted/50 to-surface-card/30 animate-[shimmer_1.6s_linear_infinite] border border-border/40" />
           ))}
         </div>
       ) : (
-        <div className="flex gap-4 min-w-max flex-1 overflow-x-auto overflow-y-hidden pb-4 pt-1 px-1" data-testid="leads-board">
+        <div className="flex gap-4 w-full min-w-0 flex-1 min-h-0 overflow-x-auto overflow-y-hidden pb-4 pt-1 px-1" data-testid="leads-board">
           {ACTIVE_STAGES.map((s) => (
             <div
               key={s}
@@ -628,7 +670,7 @@ export default function Leads() {
         </div>
       )}
 
-      {viewMode === "board" && selected.size > 0 && (
+      {effectiveView === "board" && selected.size > 0 && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center gap-3 bg-surface-card border border-navy/30 rounded-[10px] p-3 shadow-[var(--shadow-premium)]" data-testid="leads-bulk-bar">
           <span className="text-xs font-medium text-ink">{selected.size} selected</span>
           {bulkActions}
@@ -656,98 +698,24 @@ export default function Leads() {
         </div>
       )}
 
-      {/* Convert with product */}
       {convertModal && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/40 p-4" data-testid="lead-convert-modal">
-          <div className="bg-surface-card border border-border rounded-[12px] shadow-[var(--shadow-premium)] w-full max-w-lg p-4 space-y-3 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-ink">
-                Convert {convertModal.full_name}
-                <span className="ml-2 text-ink-muted font-normal">
-                  ({SERVICE_TYPE_LABELS[convertModal.service_type] || convertModal.service_type || "Visa"})
-                </span>
-              </h3>
-              <button type="button" onClick={() => setConvertModal(null)} className="text-ink-muted hover:text-ink">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <CrmField
-                label="Customer email"
-                error={convertEmailInvalid ? "Enter a valid email or leave it blank" : null}
-                hint={convertModal.email ? null : "Optional. Customer will be matched by phone."}
-              >
-                <CrmInput
-                  type="email"
-                  value={convertEmail}
-                  onChange={(e) => setConvertEmail(e.target.value)}
-                  placeholder="name@example.com"
-                  autoComplete="off"
-                  data-testid="lead-convert-email"
-                />
-              </CrmField>
-              <CrmField label="Phone">
-                <CrmInput value={convertModal.phone || ""} readOnly disabled placeholder="No phone on lead" />
-              </CrmField>
-            </div>
-            {convertMissingContact && (
-              <p className="text-[11px] text-danger rounded-lg border border-danger/30 bg-danger/5 px-3 py-2" data-testid="lead-convert-missing-contact">
-                This lead has no phone number. Add an email above, or add a phone to the lead, to convert it.
-              </p>
-            )}
-            {(convertModal.service_type || "visa") === "visa" && (
-              <CrmField label="Visa product" required>
-                <ProductSelect
-                  value={convertProductId}
-                  onChange={(v) => setConvertProductId(v)}
-                  placeholder="Select product…"
-                  testId="lead-convert-product"
-                />
-              </CrmField>
-            )}
-            {convertModal.service_type === "passport" && (
-              <CrmField label="Passport product" required>
-                <PassportProductSelect
-                  value={convertPassportProductId}
-                  onChange={(v) => setConvertPassportProductId(v)}
-                  placeholder="Select passport product…"
-                  testId="lead-convert-passport-product"
-                />
-              </CrmField>
-            )}
-            {!SIMPLE_SERVICE_TYPES.has(convertModal.service_type) && (
-              <p className="text-[11px] text-ink-muted rounded-lg border border-border bg-surface-muted/40 px-3 py-2">
-                Creates <strong>one case</strong> for the contact person as traveler by default.
-                Additional family travelers should be stored as traveler profiles under the same contact.
-              </p>
-            )}
-            {SIMPLE_SERVICE_TYPES.has(convertModal.service_type) && (
-              <ServiceSectionFields
-                serviceType={convertModal.service_type}
-                details={convertOrderDetails}
-                onChange={setConvertOrderDetails}
-              />
-            )}
-            {convertError && (
-              <p className="text-[11px] text-danger font-medium rounded-lg border border-danger/30 bg-danger/5 px-3 py-2" data-testid="lead-convert-error">
-                {convertError}
-              </p>
-            )}
-            <div className="flex justify-end gap-2">
-              <CrmButton variant="outline" size="sm" onClick={() => setConvertModal(null)}>Cancel</CrmButton>
-              <CrmButton
-                variant="solid"
-                size="sm"
-                loading={!!converting}
-                disabled={!!converting || convertEmailInvalid || convertMissingContact}
-                onClick={convertLead}
-                data-testid="lead-convert-confirm"
-              >
-                {SIMPLE_SERVICE_TYPES.has(convertModal.service_type) ? "Convert to order" : "Convert to case"}
-              </CrmButton>
-            </div>
-          </div>
-        </div>
+        <LeadConvertModal lead={convertModal} onClose={() => setConvertModal(null)} onConverted={load} />
+      )}
+
+      {lostModal && (
+        <MarkLostDialog
+          lead={lostModal}
+          onClose={() => setLostModal(null)}
+          onDone={(lead) => { load(); if (lead && drawer?.lead?.id === lead.id) openDrawer(lead.id); }}
+        />
+      )}
+
+      {closeModal && (
+        <CloseLeadDialog
+          lead={closeModal}
+          onClose={() => setCloseModal(null)}
+          onDone={() => { setDrawer(null); load(); }}
+        />
       )}
 
       {/* Lead drawer */}
@@ -764,6 +732,14 @@ export default function Leads() {
                 </div>
               </div>
               <button type="button" onClick={() => setDrawer(null)}><X className="w-4 h-4 text-ink-muted" /></button>
+            </div>
+            <div className="flex gap-2 mb-3">
+              <CrmButton variant="solid" size="sm" onClick={() => nav(`/leads/${drawer.lead.id}`)} data-testid="lead-drawer-open">
+                <ExternalLink className="w-3.5 h-3.5" /> Open full details
+              </CrmButton>
+              <CrmButton variant="outline" size="sm" onClick={() => nav(`/leads/${drawer.lead.id}/edit`)} data-testid="lead-drawer-edit">
+                <Pencil className="w-3.5 h-3.5" /> Edit
+              </CrmButton>
             </div>
             <div className="flex flex-wrap gap-2 mb-4">
               <Stamp tone={STATUS_TONE[drawer.lead.status] || "muted"} size="sm">{drawer.lead.status}</Stamp>
@@ -782,6 +758,29 @@ export default function Leads() {
                 </span>
               )}
             </div>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-2 mb-4 text-xs" data-testid="lead-drawer-details">
+              {[
+                ["Executive", drawer.assigned_consultant?.full_name],
+                ["Source", drawer.lead.source && optionLabel(LEAD_SOURCE_OPTIONS, drawer.lead.source)],
+                ["City", drawer.lead.city],
+                ["Alt. phone", drawer.lead.alternative_phone],
+                ["Language", drawer.lead.language_preference && optionLabel(LANGUAGE_OPTIONS, drawer.lead.language_preference)],
+                ["Lead value", INR.format(Number(drawer.lead.lead_value) || 0)],
+                ["Country", drawer.lead.country_code],
+                ["Created", formatDue(drawer.lead.created_at)],
+              ].map(([k, v]) => (
+                <div key={k} className="min-w-0">
+                  <dt className="text-[10px] uppercase tracking-wider text-ink-muted">{k}</dt>
+                  <dd className="text-ink truncate">{v || "—"}</dd>
+                </div>
+              ))}
+              {drawer.lead.notes && (
+                <div className="col-span-2">
+                  <dt className="text-[10px] uppercase tracking-wider text-ink-muted">Remarks</dt>
+                  <dd className="text-ink whitespace-pre-wrap line-clamp-4">{drawer.lead.notes}</dd>
+                </div>
+              )}
+            </dl>
             {(drawer.sibling_leads || []).length > 0 && (
               <div className="mb-4">
                 <div className="text-[10px] uppercase tracking-widest text-ink-muted font-mono mb-2">Same submission</div>
@@ -803,8 +802,18 @@ export default function Leads() {
               <CrmButton variant="outline" size="sm" onClick={() => setFuModal({ lead: drawer.lead, forcedStatus: null })}>
                 Log follow-up
               </CrmButton>
-              {drawer.lead.status !== "converted" && (
+              {!["converted", "closed", "lost"].includes(drawer.lead.status) && (
                 <CrmButton variant="solid" size="sm" onClick={() => openConvert(drawer.lead)}>Convert</CrmButton>
+              )}
+              {!["closed", "lost"].includes(drawer.lead.status) && (
+                <CrmButton variant="danger" size="sm" onClick={() => setLostModal(drawer.lead)} data-testid="lead-drawer-mark-lost">
+                  Mark lost
+                </CrmButton>
+              )}
+              {isAdmin && drawer.lead.status !== "closed" && (
+                <CrmButton variant="outline" size="sm" onClick={() => setCloseModal(drawer.lead)} data-testid="lead-drawer-close">
+                  Close lead
+                </CrmButton>
               )}
             </div>
             <div className="text-[10px] uppercase tracking-widest text-ink-muted font-mono mb-2">Follow-up history</div>
@@ -871,7 +880,15 @@ function LeadCard({ lead, onDragStart, selected, onToggleSelect, onConvert, onOp
         )}
       >
         <div className="flex items-center gap-2 text-xs mb-1.5 pr-6">
-          <span className="font-semibold text-ink truncate flex-1">{lead.full_name || "—"}</span>
+          <Link
+            to={`/leads/${lead.id}`}
+            className="font-semibold text-ink truncate flex-1 hover:underline"
+            onClick={(e) => { e.stopPropagation(); previewOrFollow(e, onOpen); }}
+            onMouseDown={(e) => e.stopPropagation()}
+            draggable={false}
+          >
+            {lead.full_name || "—"}
+          </Link>
         </div>
 
         <div className="flex flex-col gap-1 mb-2 text-xs text-ink-muted">
@@ -907,7 +924,7 @@ function LeadCard({ lead, onDragStart, selected, onToggleSelect, onConvert, onOp
           </span>
           <div className="flex gap-1" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
             <CrmButton variant="ghost" size="xs" onClick={onLogFu} className="h-6 text-[10px]">FU</CrmButton>
-            {lead.status !== "converted" && (
+            {!["converted", "closed", "lost"].includes(lead.status) && (
               <CrmButton variant="ghost" size="xs" onClick={onConvert} className="h-6 text-[10px]">
                 Convert
               </CrmButton>
