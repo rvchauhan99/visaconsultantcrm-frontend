@@ -4,7 +4,7 @@ import {
   ArrowLeft, Pencil, PhoneCall, CheckCircle2, XCircle, Phone, Mail, MessageCircle,
   RefreshCw, History, ArrowRightLeft, X,
 } from "lucide-react";
-import api from "@/lib/api";
+import api, { getUser } from "@/lib/api";
 import { apiErrorMessage, cn, formatCaseNumber } from "@/lib/utils";
 import Stamp from "@/components/Stamp";
 import { PageHeader } from "@/components/ui/page-header";
@@ -12,6 +12,8 @@ import { CrmButton } from "@/components/ui/crm-button";
 import { CrmCard, CrmCardHeader, CrmSkeleton } from "@/components/ui/crm-card";
 import AddLeadFollowUpForm, { FOLLOW_UP_OUTCOMES, FOLLOW_UP_CHANNELS } from "@/components/crm/AddLeadFollowUpForm";
 import LeadConvertModal from "@/components/crm/LeadConvertModal";
+import MarkLostDialog from "@/components/crm/MarkLostDialog";
+import CloseLeadDialog from "@/components/crm/CloseLeadDialog";
 import { LEAD_SOURCE_OPTIONS } from "@/components/crm/LeadForm";
 import {
   SERVICE_FIELD_SCHEMAS,
@@ -28,6 +30,7 @@ export const LEAD_STATUS_TONE = {
   qualified: "success",
   converted: "gold",
   lost: "danger",
+  closed: "success",
 };
 
 export const LEAD_OUTCOME_TONE = {
@@ -160,6 +163,9 @@ export default function LeadDetail() {
   const [loading, setLoading] = useState(true);
   const [fuModal, setFuModal] = useState(null); // { forcedStatus }
   const [convertOpen, setConvertOpen] = useState(false);
+  const [lostOpen, setLostOpen] = useState(false);
+  const [closeOpen, setCloseOpen] = useState(false);
+  const isAdmin = Boolean(getUser()?.unrestricted_scope);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -201,8 +207,10 @@ export default function LeadDetail() {
   }
 
   const st = lead.service_type || "visa";
+  const closed = lead.status === "closed";
   const converted = lead.status === "converted";
-  const terminal = converted || lead.status === "lost";
+  // Converted / closed leads change status only via Mark lost / Close lead.
+  const locked = converted || closed;
   const schema = (SERVICE_FIELD_SCHEMAS[st] || []).filter(
     (f) => !String(f.type).startsWith("product_") && (!f.showIf || f.showIf(lead.service_details || {})),
   );
@@ -231,17 +239,22 @@ export default function LeadDetail() {
             <CrmButton variant="outline" size="sm" onClick={() => nav(`/leads/${lead.id}/edit`)} data-testid="lead-edit-btn">
               <Pencil className="w-3.5 h-3.5" /> Edit
             </CrmButton>
-            {!converted && (
+            {!locked && (
               <CrmButton variant="outline" size="sm" onClick={() => setFuModal({ forcedStatus: null })}>
                 <PhoneCall className="w-3.5 h-3.5" /> Log follow-up
               </CrmButton>
             )}
-            {!terminal && (
-              <CrmButton variant="outline" size="sm" onClick={() => setFuModal({ forcedStatus: "lost" })} data-testid="lead-mark-lost">
+            {!closed && lead.status !== "lost" && (
+              <CrmButton variant="outline" size="sm" onClick={() => setLostOpen(true)} data-testid="lead-mark-lost">
                 <XCircle className="w-3.5 h-3.5" /> Mark lost
               </CrmButton>
             )}
-            {!converted && (
+            {isAdmin && !closed && (
+              <CrmButton variant="outline" size="sm" onClick={() => setCloseOpen(true)} data-testid="lead-detail-close">
+                <CheckCircle2 className="w-3.5 h-3.5" /> Close lead
+              </CrmButton>
+            )}
+            {!locked && (
               <CrmButton variant="solid" size="sm" onClick={() => setConvertOpen(true)} data-testid="lead-detail-convert">
                 <CheckCircle2 className="w-3.5 h-3.5" /> Convert
               </CrmButton>
@@ -252,9 +265,12 @@ export default function LeadDetail() {
 
       <div className="grid lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 space-y-4">
-          {converted && (
+          {locked && (
             <CrmCard className="border-gold/40">
-              <CrmCardHeader label="Conversion" title="Converted" />
+              <CrmCardHeader
+                label="Conversion"
+                title={closed ? `Closed${lead.close_mode === "auto" ? " — work completed" : ""}` : "Converted"}
+              />
               <div className="px-5 py-3 flex flex-wrap gap-2">
                 {data.customer && (
                   <Link to={`/clients/${data.customer.id}`}>
@@ -405,6 +421,14 @@ export default function LeadDetail() {
       {convertOpen && (
         <LeadConvertModal lead={lead} onClose={() => setConvertOpen(false)} onConverted={load} />
       )}
+
+      {lostOpen && (
+        <MarkLostDialog lead={lead} onClose={() => setLostOpen(false)} onDone={load} />
+      )}
+
+      {closeOpen && (
+        <CloseLeadDialog lead={lead} onClose={() => setCloseOpen(false)} onDone={load} />
+      )}
     </div>
   );
 }
@@ -440,6 +464,26 @@ function TimelineItem({ item, people }) {
         <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0 text-gold" />
         <div>
           <div className="text-ink font-medium">Converted{who}</div>
+          <div className="text-[11px] text-ink-subtle">{formatDateTime(item.at)}</div>
+        </div>
+      </li>
+    );
+  }
+  if (["lead_mark_lost", "lead_close", "lead_close_auto"].includes(a.action)) {
+    const title = a.action === "lead_mark_lost"
+      ? `Marked lost${who}`
+      : a.action === "lead_close_auto" ? "Closed automatically — work completed" : `Closed${who}`;
+    const note = a.action === "lead_mark_lost" ? a.after?.lost_reason : a.after?.close_note;
+    const cancelled = [a.after?.case_cancelled && "case", a.after?.order_cancelled && "order"].filter(Boolean);
+    return (
+      <li className="flex gap-2 text-xs">
+        {a.action === "lead_mark_lost"
+          ? <XCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-danger" />
+          : <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0 text-teal" />}
+        <div className="min-w-0">
+          <div className="text-ink font-medium">{title}</div>
+          {note && <div className="text-ink-muted">{note}</div>}
+          {cancelled.length > 0 && <div className="text-ink-muted">Linked {cancelled.join(" & ")} cancelled</div>}
           <div className="text-[11px] text-ink-subtle">{formatDateTime(item.at)}</div>
         </div>
       </li>

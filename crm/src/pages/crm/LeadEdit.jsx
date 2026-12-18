@@ -86,7 +86,8 @@ export default function LeadEdit() {
   }, [leadId]);
 
   const serviceType = lead?.service_type || "visa";
-  const converted = lead?.status === "converted";
+  // Converted and closed leads: only executive and remarks can change.
+  const converted = ["converted", "closed"].includes(lead?.status);
 
   // Keep lead value in step with the service total, as Add Lead does.
   const serviceTotal = Number(form?.details?.total_amount);
@@ -189,7 +190,7 @@ export default function LeadEdit() {
         <div className="mb-4 flex items-start gap-2 rounded-lg border border-gold/40 bg-gold/10 px-3 py-2 text-xs text-ink" data-testid="lead-edit-converted">
           <Lock className="w-3.5 h-3.5 mt-0.5 shrink-0" />
           <span>
-            This lead is converted. Only the executive and remarks can be changed here —
+            This lead is {lead.status}. Only the executive and remarks can be changed here —
             update customer or travel details on the customer, case or order instead.
           </span>
         </div>
@@ -221,7 +222,9 @@ export default function LeadEdit() {
         <LeadInfoCard
           value={form.info}
           onChange={(info) => setForm((f) => ({ ...f, info }))}
-          statusOptions={converted ? [{ value: "converted", label: "Converted" }] : LEAD_EDIT_STATUS_OPTIONS}
+          statusOptions={converted
+            ? [{ value: lead.status, label: lead.status === "closed" ? "Closed" : "Converted" }]
+            : LEAD_EDIT_STATUS_OPTIONS}
           lockedKeys={lockedInfoKeys}
           notesPlaceholder="Remarks about this lead…"
         />

@@ -409,7 +409,7 @@ export default function Leads() {
               Close
             </CrmButton>
           ) : null}
-          {!["converted", "closed", "lost"].includes(row.status) ? (
+          {!["converted", "closed"].includes(row.status) ? (
             <CrmButton
               variant="outline"
               size="sm"
@@ -802,7 +802,7 @@ export default function Leads() {
               <CrmButton variant="outline" size="sm" onClick={() => setFuModal({ lead: drawer.lead, forcedStatus: null })}>
                 Log follow-up
               </CrmButton>
-              {!["converted", "closed", "lost"].includes(drawer.lead.status) && (
+              {!["converted", "closed"].includes(drawer.lead.status) && (
                 <CrmButton variant="solid" size="sm" onClick={() => openConvert(drawer.lead)}>Convert</CrmButton>
               )}
               {!["closed", "lost"].includes(drawer.lead.status) && (
@@ -924,7 +924,7 @@ function LeadCard({ lead, onDragStart, selected, onToggleSelect, onConvert, onOp
           </span>
           <div className="flex gap-1" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
             <CrmButton variant="ghost" size="xs" onClick={onLogFu} className="h-6 text-[10px]">FU</CrmButton>
-            {!["converted", "closed", "lost"].includes(lead.status) && (
+            {!["converted", "closed"].includes(lead.status) && (
               <CrmButton variant="ghost" size="xs" onClick={onConvert} className="h-6 text-[10px]">
                 Convert
               </CrmButton>
