@@ -64,6 +64,7 @@ export const CrmTextarea = forwardRef(function CrmTextarea({ className, ...props
         "font-sans text-[0.8125rem] text-ink placeholder:text-ink-subtle",
         "outline-none resize-none transition-all duration-200",
         "hover:border-border-strong focus:border-navy focus:ring-2 focus:ring-navy/15",
+        "disabled:bg-surface-muted disabled:text-ink-muted disabled:cursor-not-allowed disabled:hover:border-border",
         className,
       )}
       {...props}

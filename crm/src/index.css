@@ -100,6 +100,12 @@
     background: var(--surface-card);
   }
   .crm-input::placeholder { color: var(--ink-subtle); }
+  .crm-input:disabled {
+    background: var(--surface-muted, rgba(0, 0, 0, 0.03));
+    color: var(--ink-muted);
+    cursor: not-allowed;
+  }
+  .crm-input:disabled:hover { border-color: var(--border); }
 
   /* ── Status dot ── */
   .status-dot {

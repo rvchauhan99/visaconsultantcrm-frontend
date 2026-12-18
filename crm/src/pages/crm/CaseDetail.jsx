@@ -156,7 +156,10 @@ export default function CaseDetail() {
     } catch (e) { toast.error(e.response?.data?.detail || "Failed"); }
   };
 
-  const currentStageIdx = STAGES.indexOf(c.stage);
+  // A cancelled case shows progress only up to where it stopped (not as completed).
+  const currentStageIdx = c.cancelled
+    ? STAGES.indexOf(c.cancelled_from_stage || "")
+    : STAGES.indexOf(c.stage);
 
   return (
     <div className="p-6 space-y-4">
@@ -257,7 +260,11 @@ export default function CaseDetail() {
                   <PauseCircle className="w-3 h-3" /> On hold
                 </Stamp>
               )}
-              <Stamp tone={c.stage === "closed" ? "gold" : "ink"} size="md">{STAGE_LABELS[c.stage]}</Stamp>
+              {c.cancelled ? (
+                <Stamp tone="danger" size="md" data-testid="case-cancelled-badge" title={c.cancel_reason || ""}>Cancelled</Stamp>
+              ) : (
+                <Stamp tone={c.stage === "closed" ? "gold" : "ink"} size="md">{STAGE_LABELS[c.stage]}</Stamp>
+              )}
             </div>
             <div className="flex items-center gap-1 text-[10px] font-mono text-ink-muted">
               <Clock className="w-3 h-3" />

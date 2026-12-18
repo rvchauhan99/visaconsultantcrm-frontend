@@ -6,29 +6,17 @@ import { ArrowLeft, RotateCcw } from "lucide-react";
 import { PageHeader } from "@/components/ui/page-header";
 import { CrmButton } from "@/components/ui/crm-button";
 import { CrmCard } from "@/components/ui/crm-card";
-import { CrmField, CrmInput, CrmTextarea } from "@/components/ui/crm-field";
-import { CrmPhoneField } from "@/components/ui/crm-phone-field";
-import { MultiSelect, SearchableSelect, ConsultantSelect } from "@/components/forms/selects";
+import { CrmField } from "@/components/ui/crm-field";
+import { MultiSelect } from "@/components/forms/selects";
 import { isValidPhoneOptional } from "@/lib/phone";
 import ServiceSectionFields from "@/components/crm/ServiceSectionFields";
+import { LeadContactCard, LeadInfoCard } from "@/components/crm/LeadForm";
 import {
   SERVICE_TYPE_OPTIONS,
-  LANGUAGE_OPTIONS,
-  LEAD_STATUS_OPTIONS,
   emptyServiceDetails,
   sumServiceTotals,
   validateProductServiceDetails,
 } from "@/lib/leadServiceSchemas";
-import { INR } from "@/lib/productPricing";
-
-const SOURCE_OPTIONS = [
-  { value: "website", label: "Website" },
-  { value: "referral", label: "Referral" },
-  { value: "walk_in", label: "Walk-in" },
-  { value: "phone", label: "Phone" },
-  { value: "partner", label: "Partner" },
-  { value: "other", label: "Other" },
-];
 
 const initialClient = {
   full_name: "",
@@ -170,69 +158,7 @@ export default function LeadCreate() {
           </CrmField>
         </CrmCard>
 
-        <CrmCard className="p-4 space-y-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted border-b border-border pb-2">
-            Contact person
-          </h3>
-          <p className="text-[11px] text-ink-muted -mt-1 mb-1">
-            Primary contact for this inquiry (family may share one contact across travelers).
-          </p>
-          <div className="grid md:grid-cols-3 gap-3">
-            <CrmField label="Name" required>
-              <CrmInput
-                required
-                value={client.full_name}
-                onChange={(e) => setClient({ ...client, full_name: e.target.value })}
-                placeholder="Enter name"
-                data-testid="lead-name"
-              />
-            </CrmField>
-            <CrmField label="Email">
-              <CrmInput
-                type="email"
-                value={client.email}
-                onChange={(e) => setClient({ ...client, email: e.target.value })}
-                placeholder="example@email.com"
-                data-testid="lead-email"
-              />
-            </CrmField>
-            <CrmField label="Phone">
-              <CrmPhoneField
-                value={client.phone}
-                onChange={(v) => setClient({ ...client, phone: v })}
-                data-testid="lead-phone"
-              />
-            </CrmField>
-            <CrmField label="Alternative phone (optional)">
-              <CrmPhoneField
-                value={client.alternative_phone}
-                onChange={(v) => setClient({ ...client, alternative_phone: v })}
-              />
-            </CrmField>
-            <CrmField label="City">
-              <CrmInput
-                value={client.city}
-                onChange={(e) => setClient({ ...client, city: e.target.value })}
-                placeholder="Enter city"
-              />
-            </CrmField>
-            <CrmField label="Executive">
-              <ConsultantSelect
-                value={client.assigned_to}
-                onChange={(v) => setClient({ ...client, assigned_to: v })}
-                placeholder="Select executive"
-              />
-            </CrmField>
-            <CrmField label="Source">
-              <SearchableSelect
-                clearable={false}
-                value={client.source}
-                onChange={(v) => setClient({ ...client, source: v || "website" })}
-                options={SOURCE_OPTIONS}
-              />
-            </CrmField>
-          </div>
-        </CrmCard>
+        <LeadContactCard value={client} onChange={setClient} />
 
         {selectedServices.length > 0 && (
           <div className="space-y-3">
@@ -250,46 +176,7 @@ export default function LeadCreate() {
           </div>
         )}
 
-        <CrmCard className="p-4 space-y-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted border-b border-border pb-2">
-            Lead Information
-          </h3>
-          <div className="grid md:grid-cols-3 gap-3">
-            <CrmField label="Lead value (auto-calculated)">
-              <CrmInput
-                readOnly
-                value={INR.format(Number(leadInfo.lead_value) || 0)}
-                className="bg-surface-muted/50 font-mono"
-                data-testid="lead-value"
-              />
-            </CrmField>
-            <CrmField label="Status">
-              <SearchableSelect
-                clearable={false}
-                value={leadInfo.status}
-                onChange={(v) => setLeadInfo({ ...leadInfo, status: v || "new" })}
-                options={LEAD_STATUS_OPTIONS}
-              />
-            </CrmField>
-            <CrmField label="Language preference">
-              <SearchableSelect
-                clearable
-                value={leadInfo.language_preference || null}
-                onChange={(v) => setLeadInfo({ ...leadInfo, language_preference: v || "" })}
-                options={LANGUAGE_OPTIONS}
-                placeholder="Select language"
-              />
-            </CrmField>
-          </div>
-          <CrmField label="Remarks">
-            <CrmTextarea
-              rows={4}
-              value={leadInfo.notes}
-              onChange={(e) => setLeadInfo({ ...leadInfo, notes: e.target.value })}
-              placeholder="Notes for all leads in this submission…"
-            />
-          </CrmField>
-        </CrmCard>
+        <LeadInfoCard value={leadInfo} onChange={setLeadInfo} />
 
         <div className="flex flex-wrap gap-3 justify-end pt-2">
           <Link to="/leads">

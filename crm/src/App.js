@@ -25,6 +25,8 @@ import StaffProfile from "@/pages/crm/StaffProfile";
 import Leads from "@/pages/crm/Leads";
 import LeadsAnalytics from "@/pages/crm/LeadsAnalytics";
 import LeadCreate from "@/pages/crm/LeadCreate";
+import LeadDetail from "@/pages/crm/LeadDetail";
+import LeadEdit from "@/pages/crm/LeadEdit";
 import LeadFollowUps from "@/pages/crm/LeadFollowUps";
 import ServiceOrders from "@/pages/crm/ServiceOrders";
 import PassportProducts from "@/pages/crm/PassportProducts";
@@ -62,6 +64,8 @@ export default function App() {
                     <Route path="/leads" element={<RequireMenu menuKey="leads"><Leads /></RequireMenu>} />
                     <Route path="/leads/analysis" element={<RequireMenu menuKey="lead_analytics"><LeadsAnalytics /></RequireMenu>} />
                     <Route path="/leads/new" element={<RequireMenu menuKey="leads"><LeadCreate /></RequireMenu>} />
+                    <Route path="/leads/:leadId" element={<RequireMenu menuKey="leads"><LeadDetail /></RequireMenu>} />
+                    <Route path="/leads/:leadId/edit" element={<RequireMenu menuKey="leads"><LeadEdit /></RequireMenu>} />
                     <Route path="/clients" element={<RequireMenu menuKey="clients"><Clients /></RequireMenu>} />
                     <Route path="/clients/:customerId" element={<RequireMenu menuKey="clients"><ClientDetail /></RequireMenu>} />
                     <Route path="/follow-ups" element={<RequireMenu menuKey="follow_ups"><LeadFollowUps /></RequireMenu>} />

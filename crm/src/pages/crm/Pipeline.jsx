@@ -415,7 +415,9 @@ export default function Pipeline() {
     {
       key: "stage",
       label: "Stage",
-      render: (c) => <Stamp tone="muted" size="sm">{STAGE_LABELS[c.stage] || c.stage}</Stamp>,
+      render: (c) => (c.cancelled
+        ? <Stamp tone="danger" size="sm">Cancelled</Stamp>
+        : <Stamp tone="muted" size="sm">{STAGE_LABELS[c.stage] || c.stage}</Stamp>),
     },
     {
       key: "docs_progress",
