@@ -30,7 +30,6 @@ npm run dev
 **Customer** (`.env.local`):
 
 - `NEXT_PUBLIC_BACKEND_URL` — API origin (e.g. `http://localhost:8000`)
-- `NEXT_PUBLIC_CRM_URL` — CRM login URL (e.g. `http://localhost:3001/login`)
 - `NEXT_PUBLIC_ALLOW_MOCK_PAYMENT` — show demo payment failure control
 - `NEXT_PUBLIC_SUPPORT_EMAIL` / `PHONE` / `WHATSAPP` — support CTAs
 

@@ -555,15 +555,6 @@ function FooterContent() {
               </li>
               <li><FooterLink href="/auth">Sign in</FooterLink></li>
               <li><FooterLink href="/account">My applications</FooterLink></li>
-              <li>
-                <a
-                  href={SUPPORT.crmUrl}
-                  className="text-[15px] text-ink/80 hover:text-ink transition-colors"
-                  data-testid="footer-crm-link"
-                >
-                  Consultant login
-                </a>
-              </li>
             </ul>
           </div>
 

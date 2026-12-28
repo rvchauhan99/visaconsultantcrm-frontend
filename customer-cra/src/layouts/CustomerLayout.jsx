@@ -76,16 +76,6 @@ export default function CustomerLayout() {
                             <li>Human consultant per case</li>
                         </ul>
                     </div>
-                    <div>
-                        <div className="uppercase tracking-[0.18em] text-xs mb-3">Staff</div>
-                        <a
-                            href={process.env.REACT_APP_CRM_URL || "http://localhost:3001/login"}
-                            className="hover:text-ink"
-                            data-testid="footer-crm-link"
-                        >
-                            Consultant sign-in →
-                        </a>
-                    </div>
                 </div>
                 <div className="max-w-7xl mx-auto px-6 md:px-10 py-4 border-t border-border text-[11px] text-ink-muted">
                     Copyright © 2026 AmaraVisa India Private Limited - All Rights Reserved.
