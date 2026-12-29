@@ -31,6 +31,11 @@ export const VISA_FORMAT_BUCKETS = [
     label: "Sticker Visa",
     match: (fmt) => fmt === "sticker_visa",
   },
+  {
+    value: "arrival_card",
+    label: "Arrival Card",
+    match: (fmt) => fmt === "arrival_card",
+  },
 ]
 
 const bucketByValue = Object.fromEntries(
@@ -88,6 +93,7 @@ export function formatVisaFormatShort(value) {
     visa_on_arrival: "VOA",
     e_visa: "E-VISA",
     sticker_visa: "STICKER",
+    arrival_card: "E-CARD",
   }
   return map[value] || formatVisaFormatLabel(value).toUpperCase()
 }

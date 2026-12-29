@@ -65,7 +65,7 @@ export function formatVisaTypeShort(typeOrProduct = "") {
   if (typeOrProduct && typeof typeOrProduct === "object") {
     return formatVisaFormatShort(getVisaFormat(typeOrProduct));
   }
-  const formatKeys = ["visa_free", "visa_on_arrival", "e_visa", "sticker_visa"];
+  const formatKeys = ["visa_free", "visa_on_arrival", "e_visa", "sticker_visa", "arrival_card"];
   if (formatKeys.includes(typeOrProduct)) {
     return formatVisaFormatShort(typeOrProduct);
   }
@@ -112,6 +112,7 @@ export function formatVisaType(typeOrProduct = "") {
     visa_on_arrival: "Visa on Arrival",
     e_visa: "e-Visa",
     sticker_visa: "Sticker Visa",
+    arrival_card: "Arrival Card",
   };
   if (formatMap[typeOrProduct]) return formatMap[typeOrProduct];
   const map = { tourist: "Tourist", business: "Business", transit: "Transit", other_general: "General" };
@@ -126,6 +127,7 @@ export function formatValidity(days = 0) {
 }
 
 export function docsLabelForProduct(product) {
+  if (product?.visa_format === "arrival_card" && !product.required_documents_count) return "Passport";
   const count = product?.required_documents_count ?? 0;
   if (count <= 2) return "Passport, Photo";
   if (count <= 4) return "Passport, Photo, Bank statement";

@@ -42,6 +42,7 @@ const ISSUANCE_LABELS = {
   visa_on_arrival: "Visa on Arrival",
   e_visa: "e-Visa",
   sticker_visa: "Sticker Visa",
+  arrival_card: "Arrival Card",
 }
 
 export function formatVisaFormatLabel(format = "") {
@@ -49,6 +50,7 @@ export function formatVisaFormatLabel(format = "") {
 }
 
 export function visaPageTitle(product) {
+  if (product?.visa_format === "arrival_card" && product.title) return `${product.title} | ${SITE_NAME}`
   const country = product?.country_name || "Visa"
   const issuance = formatVisaFormatLabel(product?.visa_format || "e_visa")
   const purpose = formatVisaTypeLabel(product?.visa_type)
@@ -59,6 +61,9 @@ export function visaPageDescription(product) {
   if (!product) return DEFAULT_DESCRIPTION
   const days = product.processing_time_days
   const country = product.country_name
+  if (product.visa_format === "arrival_card") {
+    return `${product.title || `${country} arrival card`} with ${SITE_NAME}. We prepare, check and file it before you travel. Transparent fees. For Indian passport holders.`
+  }
   const purpose = formatVisaTypeLabel(product.visa_type).toLowerCase()
   const issuance = formatVisaFormatLabel(product.visa_format || "e_visa").toLowerCase()
   return `Apply for a ${country} ${purpose} ${issuance} with ${SITE_NAME}. Transparent fees, dedicated consultant, typical processing ${days} days. For Indian passport holders.`

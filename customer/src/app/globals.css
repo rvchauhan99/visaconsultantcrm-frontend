@@ -31,6 +31,9 @@
   --color-accent: var(--teal);
   --color-muted: var(--surface-muted);
   --color-destructive: var(--danger);
+  /* Country visa page accent */
+  --color-visa: #585ce5;
+  --color-visa-hover: #474bc9;
   --font-sans: var(--font-sans);
   --font-display: var(--font-display);
   --font-mono: var(--font-mono);
@@ -350,6 +353,20 @@
     to {
       transform: translateY(0);
     }
+  }
+
+  @keyframes countryScan {
+    from { top: 10%; }
+    to { top: 85%; }
+  }
+
+  .country-scan-beam {
+    top: 45%;
+    animation: countryScan 2.4s ease-in-out infinite alternate;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .country-scan-beam { animation: none; }
   }
 
   .slide-in-from-bottom {
@@ -902,4 +919,25 @@
     backdrop-filter: blur(16px) saturate(1.5);
     -webkit-backdrop-filter: blur(16px) saturate(1.5);
   }
+}
+
+/* Look of the new country page, for the application form of the same visa */
+.visa-theme {
+  --navy: var(--color-visa, #585ce5);
+  --navy-hover: #474bc9;
+  --navy-deep: #312e81;
+  --teal: #474bc9;
+  --teal-light: #7a7df0;
+  --gradient-brand: linear-gradient(135deg, #585ce5, #474bc9);
+  --glow-navy: rgb(88 92 229 / 18%);
+  --font-display: var(--font-sans);
+  --font-mono: var(--font-sans);
+}
+
+/* Opening a step: keep its heading clear of the site header, or show the page from the top */
+[data-apply-step-heading] {
+  scroll-margin-top: 6rem;
+}
+.visa-theme [data-apply-step-heading] {
+  scroll-margin-top: 20rem;
 }

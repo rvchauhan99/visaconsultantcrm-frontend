@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import CameraCapture, { FileDropZone } from "@/components/passport/CameraCapture";
 import ScanProgress from "@/components/passport/ScanProgress";
 import { usePassportOCR } from "@/hooks/usePassportOCR";
-import { mapOcrToTraveler } from "@/config/passportFieldMap";
+import { buildFieldStatuses, mapOcrToTraveler } from "@/config/passportFieldMap";
 
 /**
  * Scan passport — camera or file/PDF upload → OCR → parent autofill.
@@ -26,8 +26,12 @@ export default function PassportScanner({ traveler, setTraveler, onStatuses, onM
       if (!data) return;
       setTraveler((prev) => mapOcrToTraveler(data, prev));
       onStatuses?.(data);
-      const filled = ["full_name", "passport_number", "date_of_birth", "passport_expiry_date"].filter((k) => data[k]).length;
-      toast.success(`Passport information detected — ${filled} field(s). Please review before continuing.`);
+      const unsure = Object.values(buildFieldStatuses(data)).includes("needs_review");
+      toast.success(
+        unsure
+          ? "Passport read. Please check the details marked \u201cPlease verify\u201d."
+          : "Passport read. Please check the details before continuing.",
+      );
     } catch (err) {
       toast.error(err.message || "Couldn't read this passport.");
       setMode("idle");

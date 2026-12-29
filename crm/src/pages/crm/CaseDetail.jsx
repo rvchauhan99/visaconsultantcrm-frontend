@@ -372,10 +372,16 @@ export default function CaseDetail() {
             <CrmTableCard>
               <CrmCardHeader label="Traveler" title="Traveler details" />
               <dl className="text-sm divide-y divide-border">
-                {Object.entries(c.traveler || {}).map(([k, v]) => v && (
+                {Object.entries(c.traveler || {}).map(([k, v]) => v && k !== "profile" && (
                   <div key={k} className="flex justify-between px-4 py-2">
                     <dt className="text-ink-muted capitalize">{k.replace(/_/g, " ")}</dt>
                     <dd className="font-mono text-xs">{v}</dd>
+                  </div>
+                ))}
+                {(c.config_snapshot_json?.applicant_profile || []).map((row) => (
+                  <div key={row.question} className="flex justify-between gap-4 px-4 py-2" data-testid="case-profile-row">
+                    <dt className="text-ink-muted">{row.question}</dt>
+                    <dd className="font-mono text-xs text-right">{row.answer}</dd>
                   </div>
                 ))}
               </dl>
@@ -385,7 +391,7 @@ export default function CaseDetail() {
               <dl className="text-sm divide-y divide-border" data-testid="custom-fields-list">
                 {field_values.length === 0
                   ? <div className="px-4 py-3 text-xs text-ink-muted italic">None captured</div>
-                  : field_values.map((f) => (
+                  : labelledAnswers(field_values, c.config_snapshot_json?.fields).map((f) => (
                     <div key={f.field_key} className="px-4 py-2">
                       <EditableField f={f} onSave={editField} />
                     </div>
@@ -638,6 +644,15 @@ export default function CaseDetail() {
 }
 
 /* ─── EditableField ─── */
+/** The answers with the question as the customer read it, in the order of the form. */
+function labelledAnswers(answers, questions = []) {
+  const place = new Map(questions.map((q, i) => [q.field_key, i]));
+  const at = (a) => place.get(a.field_key) ?? questions.length;
+  return answers
+    .map((a) => ({ ...a, label: questions[place.get(a.field_key)]?.label || a.field_key.replace(/_/g, " ").replace(/^./, (l) => l.toUpperCase()) }))
+    .sort((a, b) => at(a) - at(b));
+}
+
 function EditableField({ f, onSave }) {
   const [editing, setEditing] = useState(false);
   const [val, setVal] = useState(f.value ?? "");
@@ -645,7 +660,7 @@ function EditableField({ f, onSave }) {
   if (editing) {
     return (
       <div className="flex justify-between items-center gap-2" data-testid={`field-edit-row-${f.field_key}`}>
-        <span className="text-ink-muted capitalize text-xs">{f.field_key.replace(/_/g, " ")}</span>
+        <span className="text-ink-muted text-xs">{f.label}</span>
         <div className="flex items-center gap-1">
           <CrmInput
             autoFocus
@@ -665,9 +680,9 @@ function EditableField({ f, onSave }) {
     );
   }
   return (
-    <div className="flex justify-between items-center group" data-testid={`field-row-${f.field_key}`}>
-      <span className="text-ink-muted capitalize text-xs">{f.field_key.replace(/_/g, " ")}</span>
-      <div className="flex items-center gap-1.5 font-mono text-xs">
+    <div className="flex justify-between items-center gap-4 group" data-testid={`field-row-${f.field_key}`}>
+      <span className="text-ink-muted text-xs">{f.label}</span>
+      <div className="flex items-center gap-1.5 font-mono text-xs text-right break-words min-w-0">
         {f.value}
         <button
           onClick={() => setEditing(true)}

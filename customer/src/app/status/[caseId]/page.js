@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import { AlertTriangle, Loader2, Receipt, RefreshCw, Upload, XCircle } from "lucide-react";
 import RequireCustomer from "@/components/auth/require-customer";
+import { TipList } from "@/components/country-page/content-sections";
 import SupportCard from "@/components/customer/support-card";
 import Stamp from "@/components/ui/stamp";
 import { Card, ErrorState, Skeleton } from "@/components/ui/card";
@@ -85,7 +86,7 @@ function StatusTracker() {
           )}
         </div>
         <div className="text-right">
-          <div className="text-[10px] uppercase font-mono tracking-widest text-ink-muted">Guaranteed by</div>
+          <div className="text-[10px] uppercase font-mono tracking-widest text-ink-muted">{snapshot.apply_flow === "arrival_card" ? "Ready by" : "Guaranteed by"}</div>
           <div className="font-display text-2xl text-navy">{c.sla_due_date ? formatInDate(c.sla_due_date) : "—"}</div>
           <SlaBadge status={data.sla_status} />
         </div>
@@ -185,7 +186,14 @@ function StatusTracker() {
         </div>
       )}
 
-      <Card className="p-6 md:p-8">
+      {data.travel_tips?.length > 0 && (
+        <Card className="p-6 md:p-8" data-testid="status-travel-tips">
+          <h3 className="font-display text-lg text-navy mb-4">Good to know before you go</h3>
+          <TipList tips={data.travel_tips} />
+        </Card>
+      )}
+
+      {data.documents?.length > 0 && <Card className="p-6 md:p-8">
         <h3 className="font-display text-lg text-navy mb-4">Your documents</h3>
         <ul className="space-y-2">
           {(data.documents || []).map((d) => (
@@ -204,7 +212,7 @@ function StatusTracker() {
             </li>
           ))}
         </ul>
-      </Card>
+      </Card>}
 
       <Card className="p-6 md:p-8">
         <h3 className="font-display text-lg text-navy mb-4">Payment</h3>

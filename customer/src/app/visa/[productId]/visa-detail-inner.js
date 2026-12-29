@@ -8,6 +8,7 @@ import { Calendar, CheckCircle2, FileText, Shield, ArrowRight, Clock, Headphones
 import Stamp from "@/components/ui/stamp";
 import { Card, ErrorState, Skeleton } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import CountryPage from "@/components/country-page";
 import { useVisaProduct } from "@/hooks/customer-api";
 import { isCustomer, setNextPath } from "@/lib/session";
 import { INR, formatVisaType, formatValidity, cn } from "@/lib/utils";
@@ -42,6 +43,7 @@ export default function VisaDetailInner({ initialProduct = null }) {
     null;
 
   const [selectedId, setSelectedId] = useState(initialVariantId);
+  const [travelers, setTravelers] = useState(1);
 
   useEffect(() => {
     if (!variants.length) return;
@@ -94,19 +96,46 @@ export default function VisaDetailInner({ initialProduct = null }) {
   const feeBreakdown = computeFeeBreakdown({
     govtFee: selected?.fees?.govt_fee ?? product.fees?.govt_fee,
     serviceFee: selected?.fees?.service_fee ?? product.fees?.service_fee,
+    headcount: travelers,
   });
+
+  const checksEligibility = product.apply_flow === "eligibility";
+  const documentName = product.page_content?.document_name;
+  const applyLabel = checksEligibility ? "Check eligibility" : documentName ? `Get your ${documentName}` : "Start application";
 
   const startApply = () => {
     track("apply_start_click", { product_id: productId, variant_id: selected?.id });
-    const qs = selected?.id ? `?variant=${encodeURIComponent(selected.id)}` : "";
-    const path = `/apply/${productId}${qs}`;
-    if (!isCustomer()) {
+    const qs = new URLSearchParams();
+    if (selected?.id) qs.set("variant", selected.id);
+    if (travelers > 1) qs.set("travelers", String(travelers));
+    const path = `/apply/${productId}${qs.size ? `?${qs}` : ""}`;
+    // The eligibility check is open to everyone; the application behind it asks to sign in
+    if (!isCustomer() && !checksEligibility) {
       setNextPath(path);
       router.push("/auth");
     } else {
       router.push(path);
     }
   };
+
+  // Switched on per product in CRM → Visa products → Page content
+  if (product.page_content) {
+    return (
+      <CountryPage
+        product={product}
+        content={product.page_content}
+        groups={groups}
+        variants={variants}
+        selected={selected}
+        onSelect={setSelectedId}
+        travelers={travelers}
+        onTravelers={setTravelers}
+        fees={feeBreakdown}
+        onApply={startApply}
+        applyLabel={applyLabel}
+      />
+    );
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-5 md:px-10 py-8 md:py-10">
@@ -296,7 +325,7 @@ export default function VisaDetailInner({ initialProduct = null }) {
             </div>
 
             <Button onClick={startApply} data-testid="apply-now" className="w-full gap-2">
-              Apply now
+              {applyLabel}
               <ArrowRight className="w-4 h-4" />
             </Button>
 

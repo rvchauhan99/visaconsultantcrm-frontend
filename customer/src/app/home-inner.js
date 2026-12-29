@@ -178,10 +178,16 @@ function VisaCard({ product, index }) {
           </div>
         </div>
         <p className="mt-2 sm:mt-3 text-center text-[11px] sm:text-xs md:text-sm text-ink-muted px-1 leading-snug">
-          Guaranteed Visa On{" "}
-          <span className="font-semibold text-ink">
-            {guaranteedByDateTime(product.processing_time_days)}
-          </span>
+          {product.visa_format === "arrival_card" ? (
+            <span className="font-semibold text-ink">Ready before you travel</span>
+          ) : (
+            <>
+              Guaranteed Visa On{" "}
+              <span className="font-semibold text-ink">
+                {guaranteedByDateTime(product.processing_time_days)}
+              </span>
+            </>
+          )}
         </p>
       </Link>
     </div>

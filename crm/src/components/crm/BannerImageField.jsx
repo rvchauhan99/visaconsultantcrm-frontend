@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
  * Banner URL + file upload with live 3:4 card preview (homepage destination cards).
  * File uploads go to POST /media/product-banner (public R2/local WebP).
  * External URLs are stored as-is.
+ * cardTips={false}: any other photo (page hero, city) — no 3:4 guidance, landscape preview.
  */
 export function BannerImageField({
   value = "",
@@ -18,6 +19,7 @@ export function BannerImageField({
   inputClassName,
   testIdPrefix = "banner",
   compact = false,
+  cardTips = true,
 }) {
   const [uploading, setUploading] = useState(false);
   const [localPreview, setLocalPreview] = useState(null);
@@ -55,10 +57,12 @@ export function BannerImageField({
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const r = await api.post("/media/product-banner", fd);
+      const r = await api.post("/media/product-banner", fd, {
+        params: { shape: cardTips ? "card" : "original" },
+      });
       const url = r.data.url || r.data.file_url;
       onChange(url);
-      toast.success("Banner uploaded — save to apply");
+      toast.success(cardTips ? "Banner uploaded — save to apply" : "Photo uploaded — save to apply");
       clearLocalPreview();
     } catch (err) {
       toast.error(err.response?.data?.detail || "Upload failed");
@@ -82,7 +86,7 @@ export function BannerImageField({
         />
         <label
           className="shrink-0 h-9 w-9 flex items-center justify-center border border-border rounded-lg cursor-pointer hover:bg-surface text-ink-muted"
-          title="Upload banner image"
+          title={cardTips ? "Upload banner image" : "Upload photo"}
         >
           {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
           <input
@@ -96,7 +100,7 @@ export function BannerImageField({
         </label>
       </div>
 
-      <div
+      {cardTips && (<div
         className="mt-2 rounded-lg border border-border bg-surface px-3 py-2.5 space-y-1.5"
         data-testid={`${testIdPrefix}-tips`}
       >
@@ -117,7 +121,7 @@ export function BannerImageField({
           </li>
           <li>Avoid wide landscape photos — left/right edges will be cut off</li>
         </ul>
-      </div>
+      </div>)}
 
       {previewSrc && (
         <div
@@ -125,7 +129,7 @@ export function BannerImageField({
             "mt-2 overflow-hidden rounded-lg border border-border bg-surface",
             compact ? "w-20" : "w-28",
           )}
-          style={{ aspectRatio: "3 / 4" }}
+          style={{ aspectRatio: cardTips ? "3 / 4" : "16 / 9" }}
         >
           <img
             src={previewSrc}

@@ -14,7 +14,7 @@ import { Card, EmptyState, ErrorState, Skeleton } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useDrafts, useMyCases } from "@/hooks/customer-api";
 import { openReceipt } from "@/lib/api";
-import { clearSession, getUser } from "@/lib/session";
+import { signOut, getUser } from "@/lib/session";
 import { signOutCustomer } from "@/lib/firebase";
 import { track } from "@/lib/telemetry";
 import { STAGE_LABELS, formatCaseNumber, formatInDate, cn } from "@/lib/utils";
@@ -45,7 +45,7 @@ function AccountHub() {
 
   const logout = async () => {
     await signOutCustomer();
-    clearSession();
+    signOut();
     track("logout");
     router.push("/");
   };

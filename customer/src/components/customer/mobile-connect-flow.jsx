@@ -67,9 +67,9 @@ export default function MobileConnectFlow({ productId, draftId, sessionId: propS
 
   // Dynamic document upload states: { [doc_key]: { uploaded: boolean, previewUrl, file, name } }
   const [uploadedDocs, setUploadedDocs] = useState(() => {
-    if (typeof window !== "undefined" && productId) {
+    if (typeof window !== "undefined" && effectiveSessionId) {
       try {
-        const cached = sessionStorage.getItem(`vc_mobile_uploads_${productId}`);
+        const cached = sessionStorage.getItem(`vc_mobile_uploads_${effectiveSessionId}`);
         if (cached) return JSON.parse(cached);
       } catch {}
     }
@@ -156,7 +156,7 @@ export default function MobileConnectFlow({ productId, draftId, sessionId: propS
         setUploadedDocs((prev) => {
           const merged = { ...initialMap, ...prev };
           if (typeof window !== "undefined" && productId) {
-            sessionStorage.setItem(`vc_mobile_uploads_${productId}`, JSON.stringify(merged));
+            sessionStorage.setItem(`vc_mobile_uploads_${effectiveSessionId}`, JSON.stringify(merged));
           }
           return merged;
         });
@@ -189,7 +189,7 @@ export default function MobileConnectFlow({ productId, draftId, sessionId: propS
         },
       };
       if (typeof window !== "undefined" && productId) {
-        sessionStorage.setItem(`vc_mobile_uploads_${productId}`, JSON.stringify(next));
+        sessionStorage.setItem(`vc_mobile_uploads_${effectiveSessionId}`, JSON.stringify(next));
       }
       return next;
     });
@@ -296,7 +296,7 @@ export default function MobileConnectFlow({ productId, draftId, sessionId: propS
       [docKey]: { uploaded: true, previewUrl: finalFileUrl, file, name, storage_key: storageKey },
     };
     if (typeof window !== "undefined" && productId) {
-      sessionStorage.setItem(`vc_mobile_uploads_${productId}`, JSON.stringify(updatedUploaded));
+      sessionStorage.setItem(`vc_mobile_uploads_${effectiveSessionId}`, JSON.stringify(updatedUploaded));
     }
     const newUploadedRequired = requiredDocs.filter((d) => updatedUploaded[d.doc_key]?.uploaded).length;
     const newProgress =

@@ -32,7 +32,8 @@ function getBackendWsUrl(sessionId) {
  * Used by the laptop to receive real-time document upload events from the phone.
  *
  * @param {string} sessionId - The shared session ID encoded in the QR code
- * @param {function} onDocumentUploaded - Callback invoked when a document is uploaded on phone
+ * @param {function} onDocumentUploaded - Callback invoked when a document is uploaded on phone;
+ *   gets { replay: true } for documents sent again when the connection opens
  */
 export function useDocumentSync(sessionId, onDocumentUploaded) {
   const [isConnected, setIsConnected] = useState(false);
@@ -99,7 +100,7 @@ export function useDocumentSync(sessionId, onDocumentUploaded) {
             } else if (data.type === "session_sync" && data.documents) {
               Object.values(data.documents).forEach((doc) => {
                 if (doc && doc.status === "uploaded") {
-                  callbackRef.current?.(doc);
+                  callbackRef.current?.(doc, { replay: true });
                 }
               });
             }

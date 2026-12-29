@@ -47,6 +47,18 @@ export function coercePhoneInput(raw, defaultCountry = DEFAULT_PHONE_COUNTRY) {
   return { e164: s, country: null };
 }
 
+/** Digits without the country code, for plain number boxes ("+919876500001" → "9876500001"). */
+export function nationalDigits(value, defaultCountry = DEFAULT_PHONE_COUNTRY) {
+  const s = String(value || "").trim();
+  try {
+    const parsed = parsePhoneNumberFromString(s, defaultCountry);
+    if (parsed) return String(parsed.nationalNumber);
+  } catch {
+    /* fall through */
+  }
+  return s.replace(/\D/g, "");
+}
+
 /** Infer ISO country from an existing E.164 (or national) value. */
 export function detectPhoneCountry(raw, defaultCountry = DEFAULT_PHONE_COUNTRY) {
   const { country } = coercePhoneInput(raw, defaultCountry);

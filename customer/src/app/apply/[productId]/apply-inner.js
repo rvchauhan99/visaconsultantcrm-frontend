@@ -31,8 +31,8 @@ import { useDocumentSync } from "@/hooks/use-document-sync";
 import api from "@/lib/api";
 import { openCashfreeCheckout } from "@/lib/cashfree-checkout";
 import DocumentActions from "@/components/ui/document-actions";
-import { draftKey, getUser } from "@/lib/session";
-import { INR, humanizeKey, cn } from "@/lib/utils";
+import { draftKey, getUser, uploadSessionKey } from "@/lib/session";
+import { INR, formatInDate, humanizeKey, cn } from "@/lib/utils";
 import { computeFeeBreakdown } from "@/lib/productPricing";
 import { track } from "@/lib/telemetry";
 import { useTravelerProfiles, useVaultByKey, useVisaProduct } from "@/hooks/customer-api";
@@ -42,20 +42,34 @@ import { Card, ErrorState, Skeleton } from "@/components/ui/card";
 import { Field, Input } from "@/components/ui/field";
 import { PhoneField } from "@/components/ui/phone-field";
 import { SearchableSelect } from "@/components/ui/searchable-select";
-import { DatePicker } from "@/components/ui/date-picker";
+import ArrivalCardStep from "@/components/apply/arrival-card-step";
+import DetailsStep from "@/components/apply/details-step";
+import PartyTravelerTabs from "@/components/apply/party-tabs";
+import PassportDocumentsStep from "@/components/apply/passport-documents-step";
+import ProfileStep from "@/components/apply/profile-step";
+import { NameAndBirth, PassportFields } from "@/components/apply/traveler-fields";
+import StepTitle from "@/components/apply/step-title";
+import TravelersStep from "@/components/apply/travelers-step";
+import { acceptOf, useDocUpload } from "@/hooks/use-doc-upload";
+import { useTravelerFields } from "@/hooks/use-traveler-fields";
+import { ProgressBar, StepSidebar } from "@/components/apply/progress";
+import { describeProfile, isProfileComplete, schemaForProfile } from "@/lib/applicantProfile";
+import { detailSections, isSectionReady } from "@/lib/applyDetails";
+import { clearEligibility, prefillFromEligibility, readEligibility } from "@/lib/eligibility";
 import { isValidPhone, normalizePhoneValue } from "@/lib/phone";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerTrigger } from "@/components/ui/drawer";
 import PassportScanner from "@/components/passport/PassportScanner";
-import OCRFieldStatus from "@/components/passport/OCRFieldStatus";
-import { buildFieldStatuses } from "@/config/passportFieldMap";
-import { expiryFromIssue, issueFromExpiry } from "@/lib/passportValidityDates";
-import { buildApplySteps, productRequiresPassport, resolveDraftStepIndex } from "@/lib/applySteps";
+import { asksContactOnce, buildApplySteps, isArrivalCard, isPassportFirst, productRequiresPassport, readyText, resolveDraftStepIndex } from "@/lib/applySteps";
 import {
   APPLY_MAX_TRAVELERS,
+  blankParty,
   blankTravelerMember,
+  knownAnswers,
   maskPassport,
   memberDisplayName,
+  newTravelerId,
   partyFromDraft,
+  travelerLabel,
   uploadsArrayFromMap,
   uploadsMapFromArray,
 } from "@/lib/applyParty";
@@ -73,29 +87,73 @@ function isTravelerMemberReady(member, requiresPassport, passportMinMonths) {
   return new Date(member.passport_expiry_date) >= minDate;
 }
 
-function isDetailsMemberReady(member, requiredFields) {
-  if (!requiredFields.length) return true;
-  const fv = member?.field_values || {};
-  return requiredFields.every((f) => String(fv[f.field_key] || "").trim() !== "");
-}
-
 function isDocsMemberReady(member, requiredDocs) {
   if (!requiredDocs.length) return true;
   const um = uploadsMapFromArray(member?.document_uploads);
   return requiredDocs.every((d) => Boolean(um[d.doc_key]));
 }
 
+/** A simple visa starts with only the names, and one contact for everybody. */
+function areNamesReady(party) {
+  const [first] = party;
+  return party.every((m) => (m.full_name || "").trim()) && Boolean(first.email?.trim()) && isValidPhone(first.phone);
+}
+
+/** An arrival card asks the gender, nationality and trip on the same page as the passport. */
+function areDetailsReady(own, member) {
+  return Boolean(member.gender && member.nationality) && detailSections(own, member).every((section) => isSectionReady(section, own, member.field_values));
+}
+
+/**
+ * What the current step still has to go through: one stop per traveler, and in the
+ * details step one per section. `open` marks a finished stop with optional answers left.
+ */
+function stepStops(stepKey, schema, party) {
+  const passportFirst = isPassportFirst(schema);
+  const passportReady = (m) => isTravelerMemberReady(m, productRequiresPassport(schema), schema.passport_min_validity_months || 6);
+  return party.flatMap((m, traveler) => {
+    const own = schemaForProfile(schema, m.profile);
+    const stop = (section, ready, open = false) => ({ id: `${stepKey}:${m.id}:${section}`, traveler, section, ready, open });
+    if (stepKey === "traveler") {
+      if (passportFirst) return [stop(0, areNamesReady(party))]; // one page for everybody
+      return [stop(0, passportReady(m) && (!isArrivalCard(schema) || areDetailsReady(own, m)))];
+    }
+    if (stepKey === "profile") return [stop(0, isProfileComplete(schema.profile_questions, m.profile))];
+    if (stepKey === "details") {
+      return detailSections(own, m).map((section, i) =>
+        stop(i, isSectionReady(section, own, m.field_values), section.fields.some((f) => !m.field_values?.[f.field_key])),
+      );
+    }
+    if (stepKey === "documents") {
+      const uploads = uploadsMapFromArray(m.document_uploads);
+      const ready = isDocsMemberReady(m, own.documents.filter((d) => d.required !== false)) && (!passportFirst || passportReady(m));
+      return [stop(0, ready, own.documents.some((d) => !uploads[d.doc_key]))];
+    }
+    return [];
+  });
+}
+
+const FORM_STEPS = ["traveler", "profile", "details", "documents"];
+
 export default function ApplyPageInner() {
   const { productId } = useParams();
   const searchParams = useSearchParams();
+  const isMobileConnect = searchParams.get("mobile_connect") === "1";
   const draftParam = searchParams.get("draft");
   const router = useRouter();
 
-  const { data: schema, isLoading: productLoading, isError: productError, error: productErr, refetch } = useVisaProduct(productId);
+  const variantParam = searchParams.get("variant");
+  // The plan being bought: from the visa page link, or from the saved draft. Fees and days follow it.
+  const [variantId, setVariantId] = useState(variantParam || null);
+  const { data: schema, isLoading: productLoading, isError: productError, error: productErr, refetch } = useVisaProduct(productId, variantId);
   const { data: profiles = [] } = useTravelerProfiles(true);
 
   const [step, setStep] = useState(0);
-  const [party, setParty] = useState(() => [blankTravelerMember({ relationship: "self" })]);
+  const [sectionIndex, setSectionIndex] = useState(0);
+  const [stopTick, setStopTick] = useState(0); // counts moves inside a step, to scroll back to the top
+  const seenStops = useRef(new Set());
+  const openDraft = useRef(null); // the draft on screen; loading it again would undo newer typing
+  const [party, setParty] = useState(() => blankParty(searchParams.get("travelers")));
   const [activeIndex, setActiveIndex] = useState(0);
   const [traveler, setTraveler] = useState({});
   const [fields, setFields] = useState({});
@@ -139,6 +197,7 @@ export default function ApplyPageInner() {
       phone: normalizePhoneValue(m.phone || ""),
       email: m.email || "",
       relationship: m.relationship || "self",
+      profile: { ...(m.profile || {}) },
     });
     setFields({ ...(m.field_values || {}) });
     setUploads(uploadsMapFromArray(m.document_uploads));
@@ -154,6 +213,10 @@ export default function ApplyPageInner() {
       field_values: { ...fields },
       document_uploads: uploadsArrayFromMap(uploads),
     };
+    if (asksContactOnce(schema)) {
+      next.slice(1).forEach((m) => Object.assign(m, { phone: next[0].phone, email: next[0].email }));
+    }
+    next.forEach((m) => Object.assign(m.field_values, knownAnswers(schema?.fields, m)));
     return next;
   };
 
@@ -171,6 +234,8 @@ export default function ApplyPageInner() {
       phone: m.phone || "",
       email: m.email || "",
       relationship: m.relationship || "self",
+      profile: { ...(m.profile || {}) },
+      ...(m.eligibility ? { eligibility: m.eligibility } : {}),
       field_values: { ...(m.field_values || {}) },
       document_uploads: Array.isArray(m.document_uploads) ? [...m.document_uploads] : [],
     }));
@@ -184,23 +249,25 @@ export default function ApplyPageInner() {
     loadWorkingFromMember(nextParty[idx]);
   };
 
-  // Stable upload session ID linking laptop and phone - prioritize query param on phone
+  // Links this laptop page with the customer's phone. One session per application:
+  // sharing it would put one application's documents into the next one.
   const [uploadSessionId] = useState(() => {
-    if (typeof window !== "undefined") {
-      const qSession = searchParams.get("session_id");
-      if (qSession) return qSession;
-      const existing = sessionStorage.getItem(`vc_mobile_session_${productId}`);
-      if (existing) return existing;
-      const gen = draftParam || `mus_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      sessionStorage.setItem(`vc_mobile_session_${productId}`, gen);
-      return gen;
-    }
-    return searchParams.get("session_id") || draftParam || "mus_default";
+    const qSession = searchParams.get("session_id");
+    if (qSession) return qSession;
+    const stored = typeof window !== "undefined" ? sessionStorage : null;
+    const savedDraft = draftParam || stored?.getItem(draftKey(productId));
+    return (savedDraft && stored?.getItem(uploadSessionKey(savedDraft))) || savedDraft || `mus_${newTravelerId()}`;
   });
+  // The phone hand-off does not say whose document it is, so it only works for one traveler.
+  const phoneUploads = draftLoaded && party.length === 1;
+  const uploadsRef = useRef(uploads);
+  uploadsRef.current = uploads;
+  const activeMemberId = useRef(null);
+  activeMemberId.current = party[activeIndex]?.id;
 
   // Re-hydrate session uploads on laptop mount if any documents were uploaded via phone
   useEffect(() => {
-    if (!uploadSessionId) return;
+    if (!uploadSessionId || !phoneUploads) return;
     let cancelled = false;
     const effDraft = draftId || (typeof window !== "undefined" ? sessionStorage.getItem(draftKey(productId)) : null);
     const draftQuery = effDraft ? `?draft_id=${encodeURIComponent(effDraft)}` : "";
@@ -232,12 +299,12 @@ export default function ApplyPageInner() {
     return () => {
       cancelled = true;
     };
-  }, [uploadSessionId, draftId, productId]);
+  }, [uploadSessionId, phoneUploads, draftId, productId]);
 
   // Real-time listener: updates laptop document upload state immediately upon phone upload
   const handleLiveDocumentUpload = useCallback(
-    (event) => {
-      if (!event || !event.doc_key) return;
+    (event, { replay = false } = {}) => {
+      if (!event || !event.doc_key || !phoneUploads) return;
 
       const rawKey = event.doc_key;
       let matchedKey = rawKey;
@@ -258,10 +325,14 @@ export default function ApplyPageInner() {
         }
       }
 
+      // Also sent back for this page's own uploads, and replayed after a reconnect
+      const current = uploadsRef.current[matchedKey];
+      const sameFile =
+        (current?.file_url && current.file_url === event.file_url) ||
+        (current?.storage_key && current.storage_key === event.storage_key);
+      if (sameFile) return;
+
       setUploads((prev) => {
-        if (prev[matchedKey]?.file_url === event.file_url && prev[matchedKey]?.file_url) {
-          return prev;
-        }
         const updated = {
           ...prev,
           [matchedKey]: {
@@ -286,15 +357,17 @@ export default function ApplyPageInner() {
         return updated;
       });
 
+      if (replay) return;
+      const name = schema?.documents?.find((d) => d.doc_key === matchedKey)?.name;
       toast.success(
         <div className="flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-teal" />
-          <span>{event.name || "Document"} uploaded from phone!</span>
+          <span>{name || "Document"} uploaded from phone!</span>
         </div>
       );
       track("mobile_upload_sync_received", { product_id: productId, doc_key: matchedKey });
     },
-    [productId, schema]
+    [productId, schema, phoneUploads]
   );
 
   useDocumentSync(uploadSessionId, handleLiveDocumentUpload);
@@ -311,6 +384,14 @@ export default function ApplyPageInner() {
         relationship: p.relationship || "self",
       }));
     }
+    // A new application starts with what the eligibility check already asked
+    const { answers } = readEligibility(productId);
+    if (!sessionStorage.getItem(draftKey(productId)) && Object.keys(answers).length) {
+      const given = prefillFromEligibility(schema, answers);
+      setTraveler((p) => ({ ...p, profile: { ...given.profile, ...p.profile } }));
+      setFields((p) => ({ ...given.fields, ...p }));
+      setParty((members) => members.map((m, i) => (i === 0 ? { ...m, eligibility: answers } : m)));
+    }
     setPrefilledUser(true);
     track("apply_opened", { product_id: productId });
   }, [schema, draftParam, prefilledUser, productId]);
@@ -322,18 +403,24 @@ export default function ApplyPageInner() {
         ? sessionStorage.getItem(draftKey(productId))
         : null;
     const idToLoad = draftParam || stored;
-    if (!idToLoad) {
+    // The phone only sends files to the open form; it is not signed in and needs no draft
+    if (!idToLoad || isMobileConnect) {
       setDraftLoaded(true);
       return;
     }
+    if (idToLoad === openDraft.current) return;
     let cancelled = false;
     api
       .get(`/cases/drafts/${idToLoad}`)
       .then((r) => {
         if (cancelled) return;
         const d = r.data;
+        openDraft.current = d.id;
         const members = partyFromDraft(d);
+        // Back from the visa page with more travellers than the saved draft: add the missing ones
+        if (!draftParam) members.push(...blankParty(searchParams.get("travelers")).slice(members.length));
         setParty(members);
+        if (!variantParam && d.variant_id) setVariantId(d.variant_id);
         setActiveIndex(0);
         loadWorkingFromMember(members[0]);
         setDraftId(d.id);
@@ -355,7 +442,7 @@ export default function ApplyPageInner() {
     return () => {
       cancelled = true;
     };
-  }, [draftParam, productId]);
+  }, [draftParam, productId, isMobileConnect]);
 
   useEffect(() => {
     if (draftId && productId) syncDraftUrl(draftId);
@@ -364,9 +451,14 @@ export default function ApplyPageInner() {
   useEffect(() => {
     if (!schema || pendingDraftStep == null) return;
     const active = buildApplySteps(schema);
-    setStep(resolveDraftStepIndex(pendingDraftStep, active));
+    // The form may have changed since the draft was saved: never resume past an unfinished step
+    const unfinished = active.findIndex(
+      (s) => FORM_STEPS.includes(s.key) && stepStops(s.key, schema, party).some((stop) => !stop.ready),
+    );
+    const saved = resolveDraftStepIndex(pendingDraftStep, active);
+    setStep(unfinished >= 0 ? Math.min(saved, unfinished) : saved);
     setPendingDraftStep(null);
-  }, [schema, pendingDraftStep]);
+  }, [schema, pendingDraftStep, party]);
 
   useEffect(() => {
     if (!schema || pendingDraftStep != null) return;
@@ -377,8 +469,11 @@ export default function ApplyPageInner() {
   useEffect(() => {
     if (productErr?.response?.status === 404) {
       toast.error("This visa is no longer available.");
+    } else if (productErr?.response?.status === 400 && variantId) {
+      toast.error("This plan is no longer offered. Please choose another one.");
+      router.replace(`/visa/${productId}`);
     }
-  }, [productErr]);
+  }, [productErr, variantId, productId, router]);
 
   // Reset viewport to the step heading whenever the wizard step changes (incl. draft resume).
   useEffect(() => {
@@ -394,7 +489,9 @@ export default function ApplyPageInner() {
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [step, draftLoaded]);
+  }, [step, draftLoaded, stopTick]);
+
+  useEffect(() => setSectionIndex(0), [step]);
 
   // Must stay above early returns — continue-draft starts with draftLoaded=false.
   useEffect(() => {
@@ -425,48 +522,65 @@ export default function ApplyPageInner() {
     };
   }, [searchParams, productLoading, draftLoaded]);
 
-  /** Create the draft on first save, then keep it in sync with a PATCH on every step change. */
-  const persistDraft = async (stepKey) => {
-    const travelers = buildPartyPayload();
-    const primary = travelers[0] || blankTravelerMember();
-    const primaryTraveler = {
-      full_name: primary.full_name,
-      dob: primary.dob,
-      passport_number: primary.passport_number,
-      passport_issue_date: primary.passport_issue_date,
-      passport_expiry_date: primary.passport_expiry_date,
-      gender: primary.gender,
-      nationality: primary.nationality,
-      phone: primary.phone,
-      email: primary.email,
-      relationship: primary.relationship || "self",
-    };
-    setParty(travelers.map((m) => blankTravelerMember(m)));
+  // Saves run one after another, so two of them never create two drafts
+  const draftIdRef = useRef(draftId);
+  draftIdRef.current = draftIdRef.current || draftId;
+  const saveQueue = useRef(Promise.resolve());
+  const lastSaved = useRef(null);
 
-    let id = draftId;
-    if (!id) {
-      const variantFromUrl = searchParams.get("variant");
-      const res = await api.post("/cases", {
-        visa_product_id: productId,
-        ...(variantFromUrl ? { variant_id: variantFromUrl } : {}),
-        travelers,
-        traveler: primaryTraveler,
-        field_values: primary.field_values || {},
-        document_uploads: primary.document_uploads || [],
-      });
-      id = res.data.draft_id;
-      setDraftId(id);
-    }
-    await api.patch(`/cases/drafts/${id}`, {
+  const writeDraft = async (travelers, stepKey) => {
+    const { id: _id, field_values, document_uploads, ...primaryTraveler } = travelers[0];
+    const body = {
       travelers,
       traveler: primaryTraveler,
-      field_values: primary.field_values || {},
-      document_uploads: primary.document_uploads || [],
-      step: stepKey,
-    });
+      field_values,
+      document_uploads,
+      ...(variantId ? { variant_id: variantId } : {}),
+    };
+    let id = draftIdRef.current;
+    if (!id) {
+      const res = await api.post("/cases", { visa_product_id: productId, ...body });
+      id = res.data.draft_id;
+      draftIdRef.current = id;
+      openDraft.current = id;
+      setDraftId(id);
+      sessionStorage.setItem(uploadSessionKey(id), uploadSessionId);
+    }
+    await api.patch(`/cases/drafts/${id}`, { ...body, step: stepKey });
+    lastSaved.current = JSON.stringify(travelers);
     syncDraftUrl(id);
     return id;
   };
+
+  const saveParty = (travelers, stepKey) => {
+    const run = saveQueue.current.then(() => writeDraft(travelers, stepKey));
+    saveQueue.current = run.catch(() => {});
+    return run;
+  };
+
+  /** Create the draft on first save, then keep it in sync on every step change. */
+  const persistDraft = async (stepKey) => {
+    const travelers = buildPartyPayload();
+    setParty(travelers.map((m) => blankTravelerMember(m)));
+    return saveParty(travelers, stepKey);
+  };
+
+  // Keep typed answers and uploads safe between steps, so a refresh loses nothing
+  useEffect(() => {
+    if (!schema || !draftLoaded || pendingDraftStep != null || isMobileConnect || submitting) return undefined;
+    const stepKey = buildApplySteps(schema)[step]?.key;
+    if (!FORM_STEPS.includes(stepKey)) return undefined;
+    const travelers = buildPartyPayload();
+    const snapshot = JSON.stringify(travelers);
+    if (draftIdRef.current && lastSaved.current == null) lastSaved.current = snapshot; // just loaded
+    const started = draftIdRef.current || travelers.some((m) => m.dob || m.passport_number);
+    if (!started || snapshot === lastSaved.current) return undefined;
+    const timer = setTimeout(() => {
+      saveParty(travelers, stepKey).catch(() => {}); // Continue saves again and reports problems
+    }, 1500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schema, draftLoaded, pendingDraftStep, isMobileConnect, submitting, step, party, traveler, fields, uploads]);
 
   const handleProductGone = () => {
     toast.error("This visa product is no longer available. Please choose another visa.");
@@ -478,10 +592,14 @@ export default function ApplyPageInner() {
     const next = Math.min(activeSteps.length - 1, step + 1);
     const nextKey = activeSteps[next]?.key || "review";
     const fromKey = activeSteps[step]?.key || "traveler";
+    const [first] = buildPartyPayload();
     setSavingDraft(true);
     try {
       await persistDraft(nextKey);
       track("apply_step_continue", { product_id: productId, from: fromKey, to: nextKey });
+      // Every step starts with the first traveler, so nobody is overlooked
+      setActiveIndex(0);
+      loadWorkingFromMember(blankTravelerMember(first));
       setStep(next);
     } catch (e) {
       if (e.response?.status === 410) {
@@ -492,6 +610,15 @@ export default function ApplyPageInner() {
     } finally {
       setSavingDraft(false);
     }
+  };
+
+  const openStop = (stop) => {
+    const nextParty = flushActiveIntoParty();
+    setParty(nextParty);
+    setActiveIndex(stop.traveler);
+    loadWorkingFromMember(nextParty[stop.traveler]);
+    setSectionIndex(stop.section);
+    setStopTick((n) => n + 1);
   };
 
   const goBack = async () => {
@@ -550,8 +677,9 @@ export default function ApplyPageInner() {
         passport_expiry_date: p.passport_expiry_date || "",
         gender: p.gender || "",
         nationality: p.nationality || "",
-        phone: normalizePhoneValue(p.phone || ""),
-        email: p.email || "",
+        // Where the contact is asked on its own, choosing a person does not change it
+        phone: normalizePhoneValue((asksContactOnce(schema) && prev.phone) || p.phone || prev.phone || ""),
+        email: (asksContactOnce(schema) && prev.email) || p.email || prev.email || "",
         relationship: p.relationship || prev.relationship || (activeIndex === 0 ? "self" : "other"),
       }));
       track("apply_traveler_prefill", { product_id: productId, profile_id: id });
@@ -595,6 +723,62 @@ export default function ApplyPageInner() {
     setActiveIndex(nextParty.length - 1);
     loadWorkingFromMember(member);
     track("apply_traveler_added", { product_id: productId, count: nextParty.length, from_profile: Boolean(fromProfileId) });
+  };
+
+  /** One more person, without leaving the one being filled in. */
+  const addBlankTraveler = () => {
+    if (party.length >= APPLY_MAX_TRAVELERS) return;
+    setParty([...flushActiveIntoParty(), blankTravelerMember({ relationship: "other" })]);
+    track("apply_traveler_added", { product_id: productId, count: party.length + 1, from_profile: false });
+  };
+
+  /** One answer of any traveler, also of those not being filled in now. */
+  const changeMember = (index, key, value) => {
+    if (index === activeIndex) setTraveler((prev) => ({ ...prev, [key]: value }));
+    else setParty((prev) => prev.map((m, i) => (i === index ? { ...m, [key]: value } : m)));
+  };
+  /** Where email and phone are asked once, they belong to the first traveler. */
+  const changeContact = (key, value) => changeMember(0, key, value);
+
+  /** A saved person takes the place of an empty or equally named traveler, or else joins the list. */
+  const addSavedTraveler = async (id) => {
+    const saved = profiles.find((p) => p.id === id);
+    const nameOf = (m) => (m?.full_name || "").trim().toLowerCase();
+    const members = flushActiveIntoParty();
+    const place = members.findIndex((m) => !m.passport_number && (!nameOf(m) || nameOf(m) === nameOf(saved)));
+    if (place < 0) {
+      await handleAddTraveler(id);
+      return;
+    }
+    if (place !== activeIndex) switchActiveTraveler(place);
+    await prefillFromProfile(id);
+  };
+
+  /** A finished upload goes to the traveler it was made for, who may no longer be on screen. */
+  const saveUpload = (memberId, doc, upload) => {
+    const file = { ...upload, storage_key: upload.storage_key || upload.key || null };
+    if (activeMemberId.current === memberId) {
+      setUploads((prev) => ({ ...prev, [doc.doc_key]: file }));
+    } else {
+      setParty((prev) => prev.map((m) => (m.id === memberId
+        ? { ...m, document_uploads: uploadsArrayFromMap({ ...uploadsMapFromArray(m.document_uploads), [doc.doc_key]: file }) }
+        : m)));
+    }
+    // Tell the phone, if one is connected
+    if (uploadSessionId && phoneUploads) {
+      api
+        .post("/documents/notify-upload", {
+          session_id: uploadSessionId,
+          doc_key: doc.doc_key,
+          document_type: doc.doc_key,
+          name: doc.name,
+          status: "uploaded",
+          file_url: file.file_url || "",
+          filename: file.filename || `${doc.doc_key}.jpg`,
+          storage_key: file.storage_key,
+        })
+        .catch(() => {});
+    }
   };
 
   const handleRemoveTraveler = (idx) => {
@@ -651,16 +835,32 @@ export default function ApplyPageInner() {
   const activeSteps = buildApplySteps(schema);
   const currentStepKey = activeSteps[step]?.key || "traveler";
   const requiresPassport = productRequiresPassport(schema);
-  const requiredDocs = (schema.documents || []).filter((d) => d.required !== false);
-  const requiredFields = (schema.fields || []).filter((f) => f.required);
   const passportMinMonths = schema.passport_min_validity_months || 6;
 
   const partyForValidation = flushActiveIntoParty();
-  const travelerReadyAll = partyForValidation.every((m) =>
-    isTravelerMemberReady(m, requiresPassport, passportMinMonths)
-  );
-  const detailsReadyAll = partyForValidation.every((m) => isDetailsMemberReady(m, requiredFields));
-  const docsReadyAll = partyForValidation.every((m) => isDocsMemberReady(m, requiredDocs));
+  const activeSchema = schemaForProfile(schema, traveler.profile);
+  const sections = detailSections(activeSchema, partyForValidation[activeIndex]);
+  const currentSection = Math.min(sectionIndex, Math.max(0, sections.length - 1));
+  const stops = stepStops(currentStepKey, schema, partyForValidation);
+  const stopIndex = stops.findIndex((s) => s.traveler === activeIndex && s.section === (currentStepKey === "details" ? currentSection : 0));
+  const currentStop = stops[stopIndex];
+  // On the last page: an earlier step that is no longer complete
+  const unfinishedStep = currentStepKey === "payment"
+    ? activeSteps.find((s) => FORM_STEPS.includes(s.key) && stepStops(s.key, schema, partyForValidation).some((stop) => !stop.ready))
+    : null;
+
+  const continueStep = () => {
+    if (currentStop) seenStops.current.add(currentStop.id);
+    const next = stops.find((s) => s !== currentStop && (!s.ready || (s.open && !seenStops.current.has(s.id))));
+    if (next) openStop(next);
+    else goNext();
+  };
+  const backStep = () => (stopIndex > 0 ? openStop(stops[stopIndex - 1]) : goBack());
+
+  const finished = stops.filter((s) => s.ready && (!s.open || seenStops.current.has(s.id))).length;
+  const percent = Math.round(((step + (stops.length ? finished / (stops.length + 1) : 0)) / activeSteps.length) * 100);
+  // Countries on the new page get its look here too
+  const themed = Boolean(schema.page_content);
 
   const passportMinDate = new Date();
   passportMinDate.setMonth(passportMinDate.getMonth() + passportMinMonths);
@@ -670,13 +870,27 @@ export default function ApplyPageInner() {
       ? new Date(traveler.passport_expiry_date) >= passportMinDate
       : false;
 
-  const continueBlocked =
-    (currentStepKey === "traveler" && !travelerReadyAll) ||
-    (currentStepKey === "details" && !detailsReadyAll) ||
-    (currentStepKey === "documents" && !docsReadyAll);
+  const continueBlocked = Boolean(unfinishedStep || (currentStop && !currentStop.ready));
 
   const blockedHint = (() => {
     if (!continueBlocked) return null;
+    if (unfinishedStep) return `Please complete "${unfinishedStep.label}" first`;
+    const passportStep = isPassportFirst(schema) ? "documents" : "traveler";
+    if (currentStepKey === "traveler" && passportStep !== "traveler") {
+      const [first] = partyForValidation;
+      if (partyForValidation.some((m) => !(m.full_name || "").trim())) return "Fill in the name of every traveler to continue";
+      if ((first.phone || "").trim() && !isValidPhone(first.phone)) return "Enter a valid phone number for the selected country";
+      return "Fill in your email and phone number to continue";
+    }
+    if (currentStepKey === "documents" && passportStep === "documents") {
+      const missing = activeSchema.documents.filter((d) => d.required !== false && !uploads[d.doc_key]);
+      const who = travelerLabel(partyForValidation[activeIndex], activeIndex);
+      if (missing.length) return `Upload for ${who}: ${missing.map((d) => d.name).join(", ")}`;
+      if (traveler.passport_expiry_date && !passportValid) {
+        return `Passport must be valid at least ${passportMinMonths} more month${passportMinMonths === 1 ? "" : "s"}`;
+      }
+      return `Complete the passport details of ${who} to continue`;
+    }
     if (currentStepKey === "traveler") {
       if (requiresPassport && traveler.passport_expiry_date && !passportValid) {
         return `Passport must be valid at least ${passportMinMonths} more month${passportMinMonths === 1 ? "" : "s"}`;
@@ -684,26 +898,21 @@ export default function ApplyPageInner() {
       if ((traveler.phone || "").trim() && !isValidPhone(traveler.phone)) {
         return "Enter a valid phone number for the selected country";
       }
-      if (partyForValidation.length > 1 && !travelerReadyAll) {
-        return "Complete details for every traveler before continuing";
+      if (isArrivalCard(schema)) {
+        const [first] = partyForValidation;
+        if (!first.email?.trim() || !isValidPhone(first.phone)) return "Fill in your email and phone number to continue";
+        return `Complete the details of ${travelerLabel(partyForValidation[activeIndex], activeIndex)} to continue`;
       }
       return "Fill all required traveler fields to continue";
     }
-    if (currentStepKey === "details") {
-      return partyForValidation.length > 1
-        ? "Answer all required questions for every traveler to continue"
-        : "Answer all required questions to continue";
-    }
-    if (currentStepKey === "documents") {
-      return partyForValidation.length > 1
-        ? "Upload all required documents for every traveler to continue"
-        : "Upload all required documents to continue";
-    }
-    return null;
+    if (currentStepKey === "documents") return "Upload all required documents to continue";
+    return "Answer all required questions to continue";
   })();
 
   const finishCheckout = (checkout, members) => {
     sessionStorage.removeItem(draftKey(productId));
+    clearEligibility(productId);
+    if (draftId) sessionStorage.removeItem(uploadSessionKey(draftId));
     const primaryCaseId = checkout.data.primary_case_id || checkout.data.case_id;
     const caseIds = checkout.data.case_ids || (primaryCaseId ? [primaryCaseId] : []);
     track("apply_payment_success", {
@@ -840,7 +1049,6 @@ export default function ApplyPageInner() {
     }
   };
 
-  const isMobileConnect = searchParams.get("mobile_connect") === "1";
   if (isMobileConnect) {
     const qSession = searchParams.get("session_id");
     const qDraft = searchParams.get("draft");
@@ -849,20 +1057,24 @@ export default function ApplyPageInner() {
         productId={productId}
         draftId={qDraft || draftId || draftParam}
         sessionId={qSession || uploadSessionId}
-        schema={schema}
+        schema={schemaForProfile(schema, party[0]?.profile)}
       />
     );
   }
 
   return (
-    <div ref={applyRootRef} className="max-w-4xl mx-auto px-4 md:px-6 py-2 md:py-3 pb-40 md:pb-6" data-testid="apply-root">
+    <div
+      ref={applyRootRef}
+      className={cn("mx-auto px-4 md:px-6 py-2 md:py-3 pb-40 md:pb-6", themed ? "visa-theme max-w-6xl" : "max-w-4xl")}
+      data-testid="apply-root"
+    >
       <div className="mb-4 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
           <span className="text-4xl md:text-5xl shrink-0 drop-shadow-sm">{schema.country_flag}</span>
           <div className="min-w-0">
-            <h1 className="font-display text-3xl md:text-4xl text-navy leading-tight truncate">{schema.title}</h1>
+            <h1 className="font-display text-2xl md:text-4xl text-navy leading-tight md:truncate">{schema.title}</h1>
             <div className="text-xs font-mono uppercase tracking-widest text-ink-muted mt-1.5 hidden md:block">
-              Processing {schema.processing_time_days} days · {INR.format(feeBreakdown.total)}
+              {readyText(schema)} · {INR.format(feeBreakdown.total)}
               {feeBreakdown.headcount > 1 ? ` · ${feeBreakdown.headcount} travelers` : ""}
             </div>
           </div>
@@ -881,8 +1093,13 @@ export default function ApplyPageInner() {
         </Button>
       </div>
 
+      {themed && <ProgressBar percent={percent} label={`Step ${step + 1} of ${activeSteps.length} · ${activeSteps[step]?.label || ""}`} />}
+      <div className={themed ? "grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] gap-6 items-start" : undefined}>
+      {themed && (
+        <StepSidebar steps={activeSteps} step={step} onStep={setStep} breakdown={feeBreakdown} readyText={readyText(schema)} points={isPassportFirst(schema) ? [] : schema.page_content?.hero_points} />
+      )}
       <div className="relative overflow-visible rounded-[24px] bg-[var(--glass)] backdrop-blur-xl border border-[var(--border-glass)] shadow-[var(--shadow-premium)]">
-        <div className="px-5 md:px-8 py-3 md:py-4 border-b border-[var(--border-glass)] bg-white/40">
+        {!themed && <div className="px-5 md:px-8 py-3 md:py-4 border-b border-[var(--border-glass)] bg-white/40">
           <div className="flex items-center gap-2 md:gap-4 overflow-x-auto" data-testid="apply-steps">
             {activeSteps.map((s, i) => {
               const isComplete = i < step;
@@ -934,12 +1151,46 @@ export default function ApplyPageInner() {
               );
             })}
           </div>
-        </div>
+        </div>}
 
         <div className="p-5 md:p-8 pt-6">
           <div className="min-h-[300px]">
               <div key={currentStepKey}>
-                {currentStepKey === "traveler" && (
+                {currentStepKey === "traveler" && isArrivalCard(schema) && (
+                  <ArrivalCardStep
+                    schema={activeSchema}
+                    sections={sections}
+                    fields={fields}
+                    setFields={setFields}
+                    traveler={traveler}
+                    setTraveler={setTraveler}
+                    party={partyForValidation}
+                    ready={stops.map((s) => s.ready)}
+                    activeIndex={activeIndex}
+                    onSelectTraveler={switchActiveTraveler}
+                    onAddTraveler={addBlankTraveler}
+                    onRemoveTraveler={handleRemoveTraveler}
+                    onContact={changeContact}
+                    profiles={profiles}
+                    onPrefill={prefillFromProfile}
+                    saveAsProfile={saveAsProfile}
+                    setSaveAsProfile={setSaveAsProfile}
+                    passportMinMonths={passportMinMonths}
+                    passportValid={passportValid}
+                  />
+                )}
+                {currentStepKey === "traveler" && isPassportFirst(schema) && (
+                  <TravelersStep
+                    party={partyForValidation}
+                    onName={(i, name) => changeMember(i, "full_name", name)}
+                    onContact={changeContact}
+                    onAddTraveler={addBlankTraveler}
+                    onRemoveTraveler={handleRemoveTraveler}
+                    profiles={profiles}
+                    onSavedTraveler={addSavedTraveler}
+                  />
+                )}
+                {currentStepKey === "traveler" && !asksContactOnce(schema) && (
                   <TravelerStep
                     key={party[activeIndex]?.id || "traveler"}
                     traveler={traveler}
@@ -958,21 +1209,54 @@ export default function ApplyPageInner() {
                     onRemoveTraveler={handleRemoveTraveler}
                   />
                 )}
-                {currentStepKey === "details" && (
-                  <FieldsStep
+                {currentStepKey === "profile" && (
+                  <ProfileStep
                     schema={schema}
-                    fields={fields}
-                    setFields={setFields}
+                    profile={traveler.profile || {}}
+                    onChange={(profile) => setTraveler((p) => ({ ...p, profile }))}
                     party={partyForValidation}
                     activeIndex={activeIndex}
                     onSelectTraveler={switchActiveTraveler}
                   />
                 )}
-                {currentStepKey === "documents" && (
-                  <DocsStep
-                    schema={schema}
+                {currentStepKey === "details" && (
+                  <DetailsStep
+                    schema={activeSchema}
+                    sections={sections}
+                    sectionIndex={currentSection}
+                    onSection={setSectionIndex}
+                    fields={fields}
+                    setFields={setFields}
+                    party={partyForValidation}
+                    activeIndex={activeIndex}
+                    onSelectTraveler={switchActiveTraveler}
+                    hiddenCount={activeSchema.fields.length - sections.reduce((n, sec) => n + sec.fields.length, 0)}
+                  />
+                )}
+                {currentStepKey === "documents" && isPassportFirst(schema) && (
+                  <PassportDocumentsStep
+                    schema={activeSchema}
                     uploads={uploads}
-                    setUploads={setUploads}
+                    onUpload={saveUpload}
+                    traveler={traveler}
+                    setTraveler={setTraveler}
+                    party={partyForValidation}
+                    ready={stops.map((s) => s.ready)}
+                    activeIndex={activeIndex}
+                    onSelectTraveler={switchActiveTraveler}
+                    onRemoveTraveler={handleRemoveTraveler}
+                    saveAsProfile={saveAsProfile}
+                    setSaveAsProfile={setSaveAsProfile}
+                    passportMinMonths={passportMinMonths}
+                    passportValid={passportValid}
+                    phone={phoneUploads ? { productId, draftId, sessionId: uploadSessionId } : null}
+                  />
+                )}
+                {currentStepKey === "documents" && !isPassportFirst(schema) && (
+                  <DocsStep
+                    schema={activeSchema}
+                    uploads={uploads}
+                    onUpload={saveUpload}
                     party={partyForValidation}
                     activeIndex={activeIndex}
                     onSelectTraveler={switchActiveTraveler}
@@ -981,19 +1265,21 @@ export default function ApplyPageInner() {
                     sessionId={uploadSessionId}
                   />
                 )}
-                {currentStepKey === "review" && (
+                {currentStepKey === "payment" && (
                   <ReviewStep
                     schema={schema}
                     party={partyForValidation}
                     requiresPassport={requiresPassport}
                     activeSteps={activeSteps}
-                    onEditStep={(key) => {
+                    onEditStep={(key, travelerIndex) => {
                       const idx = activeSteps.findIndex((s) => s.key === key);
-                      if (idx >= 0) setStep(idx);
+                      if (idx < 0) return;
+                      if (travelerIndex !== undefined) switchActiveTraveler(travelerIndex);
+                      setStep(idx);
                     }}
                   />
                 )}
-                {currentStepKey === "payment" && (
+                {currentStepKey === "payment" && !unfinishedStep && (
                   <PaymentStep
                     breakdown={feeBreakdown}
                     submit={submit}
@@ -1006,7 +1292,7 @@ export default function ApplyPageInner() {
 
           <div className="mt-6 pt-4 border-t border-[var(--border-glass)] hidden md:block">
             <div className="flex items-center justify-between">
-              <Button type="button" variant="secondary" onClick={goBack} disabled={step === 0 || savingDraft} data-testid="apply-back" className="rounded-full px-6 bg-white/50 hover:bg-white">
+              <Button type="button" variant="secondary" onClick={backStep} disabled={(step === 0 && stopIndex <= 0) || savingDraft} data-testid="apply-back" className="rounded-full px-6 bg-white/50 hover:bg-white">
                 ← Back
               </Button>
               {step < activeSteps.length - 1 && (
@@ -1014,7 +1300,7 @@ export default function ApplyPageInner() {
                   <Button type="button" variant="outline" onClick={saveAndExit} disabled={savingDraft || submitting} data-testid="apply-save-exit-bottom" className="rounded-full px-6 border-border/60 hover:bg-surface-card">
                     Save &amp; exit
                   </Button>
-                  <Button type="button" onClick={goNext} disabled={savingDraft || continueBlocked} data-testid="apply-continue" className="rounded-full px-8 shadow-sm hover:shadow transition-shadow">
+                  <Button type="button" onClick={continueStep} disabled={savingDraft || continueBlocked} data-testid="apply-continue" className="rounded-full px-8 shadow-sm hover:shadow transition-shadow">
                     {savingDraft && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Continue →
                   </Button>
                 </div>
@@ -1031,19 +1317,20 @@ export default function ApplyPageInner() {
           </div>
         </div>
       </div>
+      </div>
 
       <ApplyMobileFooter
         breakdown={feeBreakdown}
-        processingDays={schema.processing_time_days}
-        step={step}
+        readyText={readyText(schema)}
+        atStart={step === 0 && stopIndex <= 0}
         lastStep={step >= activeSteps.length - 1}
         savingDraft={savingDraft}
         submitting={submitting}
         continueBlocked={continueBlocked}
         blockedHint={blockedHint}
-        onBack={goBack}
+        onBack={backStep}
         onSaveExit={saveAndExit}
-        onContinue={goNext}
+        onContinue={continueStep}
       />
     </div>
   );
@@ -1051,8 +1338,8 @@ export default function ApplyPageInner() {
 
 function ApplyMobileFooter({
   breakdown,
-  processingDays,
-  step,
+  readyText,
+  atStart,
   lastStep,
   savingDraft,
   submitting,
@@ -1064,7 +1351,7 @@ function ApplyMobileFooter({
 }) {
   return (
     <div
-      className="md:hidden fixed bottom-16 inset-x-0 z-40 border-t border-border bg-white/95 backdrop-blur safe-area-pb"
+      className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-border bg-white/95 backdrop-blur safe-area-pb"
       data-testid="apply-fee-sheet"
     >
       <Drawer>
@@ -1111,12 +1398,12 @@ function ApplyMobileFooter({
               <span>Total</span>
               <span className="font-display text-xl text-navy">{INR.format(breakdown.total)}</span>
             </div>
-            <p className="text-xs text-ink-muted pt-2">Processing about {processingDays} days · no hidden charges</p>
+            <p className="text-xs text-ink-muted pt-2">{readyText} · no hidden charges</p>
           </div>
         </DrawerContent>
       </Drawer>
       <div className="px-4 py-2.5 flex items-center gap-2">
-        <Button type="button" variant="secondary" onClick={onBack} disabled={step === 0 || savingDraft} data-testid="apply-back-mobile" className="rounded-full px-4 shrink-0">
+        <Button type="button" variant="secondary" onClick={onBack} disabled={atStart || savingDraft} data-testid="apply-back-mobile" className="rounded-full px-4 shrink-0">
           ←
         </Button>
         {!lastStep && (
@@ -1139,46 +1426,6 @@ function ApplyMobileFooter({
   );
 }
 
-function PartyTravelerTabs({ party, activeIndex, onSelectTraveler, testIdPrefix = "party-tab", sticky = false }) {
-  if (!party || party.length <= 1) return null;
-  return (
-    <div
-      role="tablist"
-      aria-label="Travelers in this application"
-      className={cn(
-        "flex gap-2 overflow-x-auto mb-4 pb-1",
-        sticky && "sticky top-16 z-10 -mx-1 px-1 py-2 bg-[var(--glass)]/95 backdrop-blur-sm"
-      )}
-      data-testid={`${testIdPrefix}-list`}
-    >
-      {party.map((m, i) => {
-        const selected = i === activeIndex;
-        const label = memberDisplayName(m, i);
-        return (
-          <button
-            key={m.id || i}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            aria-label={`Select traveler ${label}`}
-            tabIndex={0}
-            onClick={() => onSelectTraveler(i)}
-            data-testid={`${testIdPrefix}-${i}`}
-            className={cn(
-              "shrink-0 rounded-full px-3.5 py-1.5 text-xs font-mono uppercase tracking-wider border transition-colors",
-              selected
-                ? "bg-navy text-white border-navy"
-                : "bg-white/70 text-ink-muted border-border hover:border-navy/40 hover:text-navy"
-            )}
-          >
-            {label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 function TravelerStep({
   traveler,
   setTraveler,
@@ -1195,93 +1442,10 @@ function TravelerStep({
   onAddTraveler,
   onRemoveTraveler,
 }) {
-  const [ocrStatuses, setOcrStatuses] = useState({});
+  const edit = useTravelerFields({ setTraveler, requiresPassport });
+  const { upd } = edit;
   const [addProfileId, setAddProfileId] = useState("");
   const canAdd = (party?.length || 0) < APPLY_MAX_TRAVELERS;
-
-  const clearOcr = (k) => {
-    setOcrStatuses((s) => {
-      if (!s[k]) return s;
-      const next = { ...s };
-      delete next[k];
-      return next;
-    });
-  };
-
-  const upd = (k, v) => {
-    clearOcr(k);
-    setTraveler((p) => ({ ...p, [k]: v }));
-  };
-
-  const handleDobChange = (v) => {
-    clearOcr("dob");
-    const dob = v || "";
-    setTraveler((p) => {
-      const next = { ...p, dob };
-      if (requiresPassport && next.passport_issue_date) {
-        const exp = expiryFromIssue(next.passport_issue_date, dob);
-        if (exp) next.passport_expiry_date = exp;
-      } else if (requiresPassport && next.passport_expiry_date && !next.passport_issue_date) {
-        const iss = issueFromExpiry(next.passport_expiry_date, dob);
-        if (iss) {
-          next.passport_issue_date = iss;
-          setOcrStatuses((s) => ({ ...s, passport_issue_date: "needs_review" }));
-        }
-      }
-      return next;
-    });
-  };
-
-  const handleIssueChange = (v) => {
-    clearOcr("passport_issue_date");
-    const issue = v || "";
-    setTraveler((p) => {
-      const next = { ...p, passport_issue_date: issue };
-      if (issue) {
-        const exp = expiryFromIssue(issue, next.dob);
-        if (exp) {
-          next.passport_expiry_date = exp;
-          clearOcr("passport_expiry_date");
-        }
-      }
-      return next;
-    });
-  };
-
-  const handleExpiryChange = (v) => {
-    clearOcr("passport_expiry_date");
-    const expiry = v || "";
-    setTraveler((p) => {
-      const next = { ...p, passport_expiry_date: expiry };
-      if (expiry) {
-        const status = ocrStatuses.passport_issue_date;
-        const shouldDerive = !next.passport_issue_date || status === "needs_review";
-        if (shouldDerive) {
-          const iss = issueFromExpiry(expiry, next.dob);
-          if (iss) {
-            next.passport_issue_date = iss;
-            setOcrStatuses((s) => ({ ...s, passport_issue_date: "needs_review" }));
-          }
-        }
-      }
-      return next;
-    });
-  };
-
-  const handleOcrStatuses = (data) => {
-    const statuses = buildFieldStatuses(data);
-    if (data.passport_expiry_date) {
-      const issueMissing = !data.passport_issue_date || statuses.passport_issue_date === "needs_review";
-      if (issueMissing) {
-        const iss = issueFromExpiry(data.passport_expiry_date, data.date_of_birth);
-        if (iss) {
-          statuses.passport_issue_date = "needs_review";
-          setTraveler((prev) => ({ ...prev, passport_issue_date: iss }));
-        }
-      }
-    }
-    setOcrStatuses(statuses);
-  };
 
   const handleAddFromProfile = (v) => {
     if (!v) return;
@@ -1291,20 +1455,11 @@ function TravelerStep({
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-2 duration-500">
-      <div className="mb-4">
-        <h2
-          tabIndex={-1}
-          data-apply-step-heading
-          className="font-display text-xl text-navy mb-0.5 outline-none"
-        >
-          Traveler details
-        </h2>
-        <p className="text-sm text-ink-muted">
-          {requiresPassport
-            ? "As per your passport. We only accept Indian passports. Add family members if traveling together."
-            : "Tell us who is traveling. Add family members if applying together."}
-        </p>
-      </div>
+      <StepTitle title="Traveler details">
+        {requiresPassport
+          ? "As per your passport. We only accept Indian passports. Add family members if traveling together."
+          : "Tell us who is traveling. Add family members if applying together."}
+      </StepTitle>
 
       <div className="mb-5 space-y-3" data-testid="party-list">
         <div className="flex items-center gap-2 text-[10px] uppercase font-mono tracking-widest text-ink-muted">
@@ -1407,8 +1562,8 @@ function TravelerStep({
         <PassportScanner
           traveler={traveler}
           setTraveler={setTraveler}
-          onStatuses={handleOcrStatuses}
-          onManual={() => setOcrStatuses({})}
+          onStatuses={edit.handleOcrStatuses}
+          onManual={() => edit.setOcrStatuses({})}
         />
       )}
 
@@ -1436,21 +1591,7 @@ function TravelerStep({
         <section>
           <h3 className="text-[10px] uppercase font-mono tracking-widest text-ink-muted mb-3">Personal</h3>
           <div className="grid md:grid-cols-2 gap-x-5 gap-y-4">
-            <Field label={requiresPassport ? "Full name (as on passport)" : "Full name"} required>
-              <Input data-testid="traveler-name" value={traveler.full_name || ""} onChange={(e) => upd("full_name", e.target.value)} />
-              <OCRFieldStatus status={ocrStatuses.full_name} />
-            </Field>
-            <Field label="Date of birth" required>
-              <DatePicker
-                data-testid="traveler-dob"
-                value={traveler.dob || null}
-                onChange={handleDobChange}
-                fromYear={1940}
-                toYear={new Date().getFullYear()}
-                clearable={false}
-              />
-              <OCRFieldStatus status={ocrStatuses.dob} />
-            </Field>
+            <NameAndBirth traveler={traveler} edit={edit} requiresPassport={requiresPassport} />
             <Field label="Relationship">
               <SearchableSelect
                 data-testid="traveler-relationship"
@@ -1473,78 +1614,7 @@ function TravelerStep({
           <section>
             <h3 className="text-[10px] uppercase font-mono tracking-widest text-ink-muted mb-3">Passport</h3>
             <div className="grid md:grid-cols-2 gap-x-5 gap-y-4">
-              <Field label="Passport number" required>
-                <Input
-                  data-testid="traveler-passport"
-                  value={traveler.passport_number || ""}
-                  onChange={(e) => upd("passport_number", e.target.value.toUpperCase())}
-                />
-                <OCRFieldStatus status={ocrStatuses.passport_number} />
-              </Field>
-              <Field label="Passport expiry" required>
-                <DatePicker
-                  data-testid="traveler-passport-expiry"
-                  value={traveler.passport_expiry_date || null}
-                  onChange={handleExpiryChange}
-                  fromYear={new Date().getFullYear() - 1}
-                  toYear={new Date().getFullYear() + 20}
-                  clearable={false}
-                />
-                <OCRFieldStatus status={ocrStatuses.passport_expiry_date} />
-                {traveler.passport_expiry_date && !passportValid ? (
-                  <p className="text-xs text-danger mt-1" data-testid="passport-validity-error">
-                    Must be valid at least {passportMinMonths} more month{passportMinMonths === 1 ? "" : "s"} — please renew before applying.
-                  </p>
-                ) : (
-                  <p className="text-xs text-ink-muted mt-1">
-                    Must be valid at least {passportMinMonths} month{passportMinMonths === 1 ? "" : "s"} from today.
-                  </p>
-                )}
-              </Field>
-              <Field label="Passport issue date">
-                <DatePicker
-                  data-testid="traveler-issue"
-                  value={traveler.passport_issue_date || null}
-                  onChange={handleIssueChange}
-                  fromYear={1990}
-                  toYear={new Date().getFullYear()}
-                />
-                <OCRFieldStatus status={ocrStatuses.passport_issue_date} />
-              </Field>
-              <Field label="Gender">
-                <SearchableSelect
-                  data-testid="traveler-gender"
-                  clearable
-                  placeholder="Select…"
-                  searchPlaceholder="Search…"
-                  value={traveler.gender || null}
-                  onChange={(v) => upd("gender", v || "")}
-                  options={[
-                    { value: "Male", label: "Male" },
-                    { value: "Female", label: "Female" },
-                    { value: "Other", label: "Other" },
-                  ]}
-                />
-                <OCRFieldStatus status={ocrStatuses.gender} />
-              </Field>
-              <Field label="Nationality">
-                <SearchableSelect
-                  data-testid="traveler-nationality"
-                  clearable
-                  placeholder="Select…"
-                  searchPlaceholder="Search…"
-                  value={traveler.nationality || null}
-                  onChange={(v) => upd("nationality", v || "")}
-                  options={[
-                    { value: "IND", label: "Indian (IND)" },
-                    { value: "NPL", label: "Nepalese (NPL)" },
-                    { value: "BGD", label: "Bangladeshi (BGD)" },
-                    { value: "LKA", label: "Sri Lankan (LKA)" },
-                    { value: "OTHER", label: "Other" },
-                  ]}
-                />
-                <OCRFieldStatus status={ocrStatuses.nationality} />
-              </Field>
+              <PassportFields traveler={traveler} edit={edit} passportMinMonths={passportMinMonths} passportValid={passportValid} />
             </div>
           </section>
         )}
@@ -1577,66 +1647,7 @@ function TravelerStep({
   );
 }
 
-function FieldsStep({ schema, fields, setFields, party, activeIndex, onSelectTraveler }) {
-  if (!schema.fields || schema.fields.length === 0) {
-    return <div className="text-center py-8 text-ink-muted">No extra questions for this visa. You can continue.</div>;
-  }
-  const upd = (k, v) => setFields((p) => ({ ...p, [k]: v }));
-  return (
-    <div className="animate-in fade-in slide-in-from-bottom-2 duration-500">
-      <div className="mb-4">
-        <h2
-          tabIndex={-1}
-          data-apply-step-heading
-          className="font-display text-xl text-navy mb-0.5 outline-none"
-        >
-          A few more details
-        </h2>
-        <p className="text-sm text-ink-muted">Specific to {schema.country_name}. Complete for each traveler.</p>
-      </div>
-      <PartyTravelerTabs party={party} activeIndex={activeIndex} onSelectTraveler={onSelectTraveler} testIdPrefix="details-party-tab" sticky />
-      <div className="grid md:grid-cols-2 gap-x-5 gap-y-4">
-        {schema.fields.map((f) => (
-          <Field key={f.field_key} label={f.label} required={Boolean(f.required)}>
-            {f.type === "dropdown" ? (
-              <SearchableSelect
-                data-testid={`field-${f.field_key}`}
-                clearable={!f.required}
-                placeholder="Select…"
-                searchPlaceholder="Search options…"
-                value={fields[f.field_key] || null}
-                onChange={(v) => upd(f.field_key, v || "")}
-                options={(f.options || []).map((o) => ({ value: o, label: o }))}
-              />
-            ) : f.type === "date" ? (
-              <DatePicker
-                data-testid={`field-${f.field_key}`}
-                value={fields[f.field_key] || null}
-                onChange={(v) => upd(f.field_key, v || "")}
-                clearable={!f.required}
-              />
-            ) : f.type === "number" ? (
-              <Input
-                type="number"
-                data-testid={`field-${f.field_key}`}
-                value={fields[f.field_key] || ""}
-                onChange={(e) => upd(f.field_key, e.target.value)}
-              />
-            ) : (
-              <Input
-                data-testid={`field-${f.field_key}`}
-                value={fields[f.field_key] || ""}
-                onChange={(e) => upd(f.field_key, e.target.value)}
-              />
-            )}
-          </Field>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function DocsStep({ schema, uploads, setUploads, party, activeIndex, onSelectTraveler, productId, draftId, sessionId }) {
+function DocsStep({ schema, uploads, onUpload, party, activeIndex, onSelectTraveler, productId, draftId, sessionId }) {
   const [showMobileModal, setShowMobileModal] = useState(false);
   const [showOptional, setShowOptional] = useState(false);
   const [showFloatingChip, setShowFloatingChip] = useState(false);
@@ -1678,27 +1689,7 @@ function DocsStep({ schema, uploads, setUploads, party, activeIndex, onSelectTra
           key={`${party?.[activeIndex]?.id || "solo"}-${d.doc_key}`}
           doc={d}
           value={uploads[d.doc_key]}
-          sessionId={sessionId}
-          onUpload={(u) => {
-            setUploads((prev) => {
-              const updated = { ...prev, [d.doc_key]: u };
-              if (sessionId) {
-                api
-                  .post("/documents/notify-upload", {
-                    session_id: sessionId,
-                    doc_key: d.doc_key,
-                    document_type: d.doc_key,
-                    name: d.name,
-                    status: "uploaded",
-                    file_url: u.file_url || "",
-                    filename: u.filename || `${d.doc_key}.jpg`,
-                    storage_key: u.storage_key || null,
-                  })
-                  .catch(() => {});
-              }
-              return updated;
-            });
-          }}
+          onUpload={(u) => onUpload(party?.[activeIndex]?.id, d, u)}
         />
       ))}
     </div>
@@ -1706,19 +1697,10 @@ function DocsStep({ schema, uploads, setUploads, party, activeIndex, onSelectTra
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-2 duration-500">
-      <div className="mb-4">
-        <h2
-          tabIndex={-1}
-          data-apply-step-heading
-          className="font-display text-xl text-navy mb-0.5 outline-none"
-        >
-          Upload your documents
-        </h2>
-        <p className="text-sm text-ink-muted">
-          Files are private and encrypted. Only your consultant sees them.
-          {party?.length > 1 ? " Upload documents for each traveler." : ""}
-        </p>
-      </div>
+      <StepTitle title="Upload your documents">
+        Files are private and encrypted. Only your consultant sees them.
+        {party?.length > 1 ? " Upload documents for each traveler." : ""}
+      </StepTitle>
       <PartyTravelerTabs party={party} activeIndex={activeIndex} onSelectTraveler={onSelectTraveler} testIdPrefix="docs-party-tab" sticky />
 
       {showMobileUpload && (
@@ -1841,8 +1823,8 @@ function DocsStep({ schema, uploads, setUploads, party, activeIndex, onSelectTra
   );
 }
 
-function DocUploader({ doc, value, sessionId, onUpload }) {
-  const [busy, setBusy] = useState(false);
+function DocUploader({ doc, value, onUpload }) {
+  const { busy, upload } = useDocUpload(doc, onUpload);
   const [showVault, setShowVault] = useState(false);
   const { data: vaultOptions = [] } = useVaultByKey(doc.doc_key, Boolean(doc.vault_eligible));
 
@@ -1854,57 +1836,14 @@ function DocUploader({ doc, value, sessionId, onUpload }) {
       size_mb: 0,
       from_vault: true,
     });
-    if (sessionId) {
-      api
-        .post("/documents/notify-upload", {
-          session_id: sessionId,
-          doc_key: doc.doc_key,
-          document_type: doc.doc_key,
-          name: doc.name,
-          status: "uploaded",
-          file_url: v.file_url,
-          filename: v.filename,
-        })
-        .catch(() => {});
-    }
     setShowVault(false);
     track("vault_reuse", { doc_key: doc.doc_key, vault_id: v.id });
     toast.success(`Reused ${v.filename} from your vault`);
   };
 
-  const handle = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const maxBytes = (doc.max_size_mb || 5) * 1024 * 1024;
-    if (file.size > maxBytes) {
-      toast.error(`This file is too large — max ${doc.max_size_mb}MB`);
-      return;
-    }
-    const ext = (file.name.split(".").pop() || "").toLowerCase();
-    const formats = doc.formats || [];
-    if (formats.length && !formats.includes(ext)) {
-      toast.error(`Format not allowed — use ${formats.join(", ").toUpperCase()}`);
-      return;
-    }
-    setBusy(true);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      const url = `/documents/upload?doc_key=${encodeURIComponent(doc.doc_key)}${
-        sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ""
-      }`;
-      const res = await api.post(url, form, {
-        headers: { "Content-Type": "multipart/form-data" },
-      });
-      onUpload(res.data);
-      track("doc_upload_success", { doc_key: doc.doc_key });
-      toast.success(`${doc.name} uploaded`);
-    } catch (err) {
-      toast.error(err.response?.data?.detail || "Upload failed");
-    } finally {
-      setBusy(false);
-      e.target.value = "";
-    }
+  const handle = (e) => {
+    upload(e.target.files?.[0]);
+    e.target.value = "";
   };
 
   if (value) {
@@ -1934,7 +1873,7 @@ function DocUploader({ doc, value, sessionId, onUpload }) {
               <input
                 type="file"
                 hidden
-                accept={(doc.formats || []).map((f) => "." + f).join(",")}
+                accept={acceptOf(doc)}
                 onChange={handle}
                 data-testid={`upload-input-${doc.doc_key}`}
               />
@@ -1984,7 +1923,7 @@ function DocUploader({ doc, value, sessionId, onUpload }) {
             <input
               type="file"
               hidden
-              accept={(doc.formats || []).map((f) => "." + f).join(",")}
+              accept={acceptOf(doc)}
               onChange={handle}
               data-testid={`upload-input-${doc.doc_key}`}
             />
@@ -2025,30 +1964,18 @@ function DocUploader({ doc, value, sessionId, onUpload }) {
 }
 
 function ReviewStep({ schema, party, requiresPassport, activeSteps = [], onEditStep }) {
-  const docs = schema.documents || [];
-  const requiredDocs = docs.filter((d) => d.required !== false);
+  const requiredOf = (own) => (own.documents || []).filter((d) => d.required !== false);
   const canEdit = (key) => activeSteps.some((s) => s.key === key) && typeof onEditStep === "function";
 
   let missingDocCount = 0;
   (party || []).forEach((m) => {
     const um = uploadsMapFromArray(m.document_uploads);
-    missingDocCount += requiredDocs.filter((d) => !um[d.doc_key]).length;
+    missingDocCount += requiredOf(schemaForProfile(schema, m.profile)).filter((d) => !um[d.doc_key]).length;
   });
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-2 duration-500">
-      <div className="flex justify-between items-start gap-3 mb-4">
-        <div>
-          <h2
-            tabIndex={-1}
-            data-apply-step-heading
-            className="font-display text-xl text-navy mb-0.5 outline-none"
-          >
-            Review &amp; confirm
-          </h2>
-          <p className="text-sm text-ink-muted">Please verify all details before payment. Incorrect info leads to rejection.</p>
-        </div>
-      </div>
+      <StepTitle title="Review & pay">Check every detail before you pay. A mistake can lead to a refusal.</StepTitle>
       {missingDocCount > 0 && (
         <div className="mb-4 rounded-xl border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger" data-testid="review-missing-docs" role="status">
           {missingDocCount} required document{missingDocCount === 1 ? "" : "s"} still missing.
@@ -2067,11 +1994,20 @@ function ReviewStep({ schema, party, requiresPassport, activeSteps = [], onEditS
       <div className="space-y-6">
         {(party || []).map((m, i) => {
           const um = uploadsMapFromArray(m.document_uploads);
+          const own = schemaForProfile(schema, m.profile);
+          // What the traveler answered in the details step; optional questions left open are not listed
+          const details = detailSections(own, m)
+            .flatMap((section) => section.fields)
+            .map((f) => ({ key: f.field_key, label: f.label, value: m.field_values?.[f.field_key], required: f.required }))
+            .filter((row) => row.value || row.required);
+          const docs = own.documents || [];
+          const requiredDocs = requiredOf(own);
+          const about = describeProfile(schema.profile_questions, m.profile);
           const uploadedRequired = requiredDocs.filter((d) => um[d.doc_key]).length;
           const travelerEntries = Object.entries({
             full_name: m.full_name,
-            relationship: m.relationship,
-            dob: m.dob,
+            relationship: asksContactOnce(schema) ? "" : m.relationship, // not asked there
+            date_of_birth: m.dob,
             passport_number: m.passport_number,
             passport_expiry_date: m.passport_expiry_date,
             passport_issue_date: m.passport_issue_date,
@@ -2092,16 +2028,14 @@ function ReviewStep({ schema, party, requiresPassport, activeSteps = [], onEditS
                 <div className="text-[10px] uppercase font-mono tracking-widest text-ink-muted">
                   {memberDisplayName(m, i)}{i === 0 ? " · Primary" : ""}
                 </div>
-                {canEdit("traveler") && (
-                  <button
-                    type="button"
-                    onClick={() => onEditStep("traveler")}
-                    data-testid={`review-edit-traveler-${i}`}
-                    className="inline-flex items-center gap-1 text-xs text-teal hover:underline"
-                  >
-                    <Pencil className="w-3 h-3" /> Edit traveler
-                  </button>
-                )}
+                <span className="flex items-center gap-4">
+                  {isPassportFirst(schema) && i === 0 ? (
+                    <EditLink onClick={() => onEditStep("traveler", 0)} testId="review-edit-contact">Edit contact</EditLink>
+                  ) : null}
+                  {canEdit("traveler") ? (
+                    <EditLink onClick={() => onEditStep(isPassportFirst(schema) ? "documents" : "traveler", i)} testId={`review-edit-traveler-${i}`}>Edit traveler</EditLink>
+                  ) : null}
+                </span>
               </div>
               <div className="border border-border rounded-xl divide-y divide-border overflow-hidden">
                 {travelerEntries.map(([k, v]) => (
@@ -2109,14 +2043,35 @@ function ReviewStep({ schema, party, requiresPassport, activeSteps = [], onEditS
                 ))}
               </div>
 
-              {(schema.fields || []).length > 0 && (
+              {about.length > 0 && (
+                <div className="mt-4" data-testid={`review-profile-${i}`}>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="text-[10px] uppercase font-mono tracking-widest text-ink-muted">About you</div>
+                    {canEdit("profile") && (
+                      <button
+                        type="button"
+                        onClick={() => onEditStep("profile", i)}
+                        data-testid={`review-edit-profile-${i}`}
+                        className="inline-flex items-center gap-1 text-xs text-teal hover:underline"
+                      >
+                        <Pencil className="w-3 h-3" /> Edit answers
+                      </button>
+                    )}
+                  </div>
+                  <div className="border border-border rounded-xl divide-y divide-border overflow-hidden">
+                    {about.map((row) => <ReviewRow key={row.label} label={row.label} value={row.value} />)}
+                  </div>
+                </div>
+              )}
+
+              {details.length > 0 && (
                 <div className="mt-4">
                   <div className="flex items-center justify-between gap-2 mb-2">
                     <div className="text-[10px] uppercase font-mono tracking-widest text-ink-muted">Details</div>
                     {canEdit("details") && (
                       <button
                         type="button"
-                        onClick={() => onEditStep("details")}
+                        onClick={() => onEditStep("details", i)}
                         data-testid={`review-edit-details-${i}`}
                         className="inline-flex items-center gap-1 text-xs text-teal hover:underline"
                       >
@@ -2125,9 +2080,7 @@ function ReviewStep({ schema, party, requiresPassport, activeSteps = [], onEditS
                     )}
                   </div>
                   <div className="border border-border rounded-xl divide-y divide-border overflow-hidden">
-                    {schema.fields.map((f) => (
-                      <ReviewRow key={f.field_key} label={f.label} value={(m.field_values || {})[f.field_key] || "—"} />
-                    ))}
+                    {details.map((row) => <ReviewRow key={row.key} label={row.label} value={row.value || "—"} />)}
                   </div>
                 </div>
               )}
@@ -2141,7 +2094,7 @@ function ReviewStep({ schema, party, requiresPassport, activeSteps = [], onEditS
                     {canEdit("documents") && (
                       <button
                         type="button"
-                        onClick={() => onEditStep("documents")}
+                        onClick={() => onEditStep("documents", i)}
                         data-testid={`review-edit-documents-${i}`}
                         className="inline-flex items-center gap-1 text-xs text-teal hover:underline"
                       >
@@ -2181,6 +2134,14 @@ function ReviewStep({ schema, party, requiresPassport, activeSteps = [], onEditS
   );
 }
 
+function EditLink({ testId, children, ...props }) {
+  return (
+    <button type="button" data-testid={testId} className="inline-flex items-center gap-1 text-xs text-teal hover:underline" {...props}>
+      <Pencil className="w-3 h-3" /> {children}
+    </button>
+  );
+}
+
 function ReviewBlock({ title, children }) {
   return (
     <div>
@@ -2191,10 +2152,13 @@ function ReviewBlock({ title, children }) {
 }
 
 function ReviewRow({ label, value }) {
+  const shown = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? formatInDate(`${value}T00:00:00`, { day: "numeric", month: "short", year: "numeric" })
+    : value;
   return (
     <div className="flex items-center justify-between px-4 py-3 text-sm gap-3 hover:bg-surface-card/50 transition-colors">
-      <span className="text-ink-muted capitalize">{label}</span>
-      <span className="text-ink font-mono truncate max-w-[60%] text-right font-medium">{value}</span>
+      <span className="text-ink-muted first-letter:uppercase min-w-0">{label}</span>
+      <span className="text-ink font-mono break-words shrink-0 max-w-[60%] text-right font-medium">{shown}</span>
     </div>
   );
 }
@@ -2304,14 +2268,8 @@ function PaymentStep({ breakdown, submit, submitting, persistDraft }) {
   }, [showUpiQr, bankDetails, breakdown?.total]);
 
   return (
-    <div>
-      <h2
-        tabIndex={-1}
-        data-apply-step-heading
-        className="font-display text-xl text-navy mb-1 outline-none"
-      >
-        Payment
-      </h2>
+    <div className="mt-8 border-t border-border pt-6" data-testid="apply-payment">
+      <h2 className="font-display text-xl text-navy mb-1">Payment</h2>
       <p className="text-sm text-ink-muted mb-4">Government fee includes GST; service fee excludes GST and is shown separately. No hidden charges.</p>
 
       {payOrderError && (
@@ -2415,7 +2373,7 @@ function PaymentStep({ breakdown, submit, submitting, persistDraft }) {
               </div>
             )}
             <p className="mt-3 text-xs text-ink-muted">
-              Transfer the total using these details, then upload your receipt and submit. We confirm payment before embassy filing.
+              Transfer the total using these details, then upload your receipt and submit. We confirm the payment before we file your application.
             </p>
           </div>
         )}

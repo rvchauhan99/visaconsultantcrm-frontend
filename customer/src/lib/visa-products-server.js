@@ -25,7 +25,9 @@ export async function fetchVisaProduct(productId) {
     })
     if (res.status === 404) return null
     if (!res.ok) return null
-    return await res.json()
+    const product = await res.json()
+    // The detail response names its id `visa_product_id`; page links and SEO tags read `id`.
+    return { ...product, id: product.id || product.visa_product_id || productId }
   } catch {
     return null
   }

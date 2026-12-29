@@ -7,6 +7,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Plus, Trash2, ArrowUp, ArrowDown, Check, X, Pencil, Upload, Loader2 } from "lucide-react";
 import { CountrySelect, MasterSelect, SearchableSelect } from "@/components/forms/selects";
 import { BannerImageField } from "@/components/crm/BannerImageField";
+import { ProductApplyFlow } from "@/components/crm/ProductApplyFlow";
+import { ProductPageContent } from "@/components/crm/ProductPageContent";
+import { ApplicantRulesCell, QuestionSectionCell } from "@/components/crm/ApplicantRules";
 import { DEFAULT_GST_PERCENT, FEE_LABELS, computeLineTotal } from "@/lib/productPricing";
 import {
   DEFAULT_VISA_FORMAT,
@@ -70,7 +73,7 @@ export default function ProductBuilder() {
                 </div>
             </div>
 
-            <div className="grid lg:grid-cols-[1fr_360px] gap-4">
+            <div className="grid lg:grid-cols-[minmax(0,1fr)_360px] gap-4">
                 <Tabs defaultValue="basic">
                     <TabsList className="bg-surface-card border border-border rounded-sm h-auto p-0.5">
                         {[
@@ -78,6 +81,8 @@ export default function ProductBuilder() {
                             { key: "documents", label: "documents" },
                             { key: "fields", label: "fields" },
                             { key: "variants", label: "Plans & pricing" },
+                            { key: "apply", label: "Application" },
+                            { key: "page", label: "Page content" },
                         ].map((t) => (
                             <TabsTrigger key={t.key} value={t.key} className="text-xs uppercase font-mono tracking-widest px-3 py-1.5 rounded-sm data-[state=active]:bg-navy data-[state=active]:text-white" data-testid={`pb-tab-${t.key}`}>{t.label}</TabsTrigger>
                         ))}
@@ -94,6 +99,13 @@ export default function ProductBuilder() {
                     </TabsContent>
                     <TabsContent value="variants">
                         <VariantsTab schema={schema} reload={load} />
+                    </TabsContent>
+                    {/* Stays mounted so unsaved text survives a look at another tab */}
+                    <TabsContent value="apply" forceMount className="data-[state=inactive]:hidden">
+                        <ProductApplyFlow productId={productId} schema={schema} />
+                    </TabsContent>
+                    <TabsContent value="page" forceMount className="data-[state=inactive]:hidden">
+                        <ProductPageContent productId={productId} countryName={schema.country_name} />
                     </TabsContent>
                 </Tabs>
 
@@ -300,13 +312,18 @@ function DocsTab({ schema, reload }) {
                 Derived from required documents (customer Documents dropdown). Attach passport / bank / ITR / US-UK-Schengen copy to change.
               </span>
             </div>
-            <table className="w-full text-sm mb-4">
+            <p className="mb-3 text-xs text-ink-muted">
+                Leave &quot;Who needs this?&quot; on Everyone, or pick applicants. The application form then asks each traveler about their work, stay and savings, and only shows the documents that match.
+            </p>
+            <div className="overflow-x-auto mb-4">
+            <table className="w-full text-sm">
                 <thead className="bg-surface border-b border-border">
                     <tr>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Order</th>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Key</th>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Name</th>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Required</th>
+                        <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Who needs this?</th>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Formats</th>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Max MB</th>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Sample</th>
@@ -325,6 +342,18 @@ function DocsTab({ schema, reload }) {
                             <td className="px-2 py-1.5 font-mono text-xs">{d.doc_key}</td>
                             <td className="px-2 py-1.5">{d.name}</td>
                             <td className="px-2 py-1.5">{d.required ? "yes" : "no"}</td>
+                            <td className="px-2 py-1.5">
+                                {d.id ? (
+                                    <ApplicantRulesCell
+                                        value={d.applies_to}
+                                        questions={schema.all_profile_questions}
+                                        url={`/admin/visa-products/${schema.visa_product_id}/documents/${d.id}`}
+                                        body={{ doc_key: d.doc_key }}
+                                        onSaved={reload}
+                                        testId={`doc-rules-${d.doc_key}`}
+                                    />
+                                ) : null}
+                            </td>
                             <td className="px-2 py-1.5 font-mono text-xs">{(d.formats || []).join(", ")}</td>
                             <td className="px-2 py-1.5 font-mono text-xs">{d.max_size_mb}</td>
                             <td className="px-2 py-1.5"><SampleFileCell doc={d} productId={schema.visa_product_id} reload={reload} /></td>
@@ -335,9 +364,10 @@ function DocsTab({ schema, reload }) {
                             </td>
                         </tr>
                     ))}
-                    {schema.documents.length === 0 && <tr><td colSpan={8} className="px-2 py-3 text-ink-muted italic">No documents yet.</td></tr>}
+                    {schema.documents.length === 0 && <tr><td colSpan={9} className="px-2 py-3 text-ink-muted italic">No documents yet.</td></tr>}
                 </tbody>
             </table>
+            </div>
 
             <div className="border-t border-border pt-3">
                 <div className="text-xs uppercase font-mono text-ink-muted mb-2">Add from Document Master</div>
@@ -489,7 +519,14 @@ function FieldsTab({ schema, reload }) {
 
     return (
         <div className="bg-surface-card border border-border rounded-sm p-4 mt-3" data-testid="fields-tab">
-            <table className="w-full text-sm mb-4">
+            <p className="mb-3 text-xs text-ink-muted">
+                Questions with the same section are shown together on the application form. Leave &quot;Who is asked?&quot; on Everyone, or pick applicants to ask only them.
+            </p>
+            <datalist id="question-sections">
+                {[...new Set(schema.fields.map((f) => f.section).filter(Boolean))].map((name) => <option key={name} value={name} />)}
+            </datalist>
+            <div className="overflow-x-auto mb-4">
+            <table className="w-full text-sm">
                 <thead className="bg-surface border-b border-border">
                     <tr>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Key</th>
@@ -497,6 +534,8 @@ function FieldsTab({ schema, reload }) {
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Type</th>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Required</th>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Options</th>
+                        <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Section</th>
+                        <th className="text-left px-2 py-1.5 text-xs font-mono uppercase">Who is asked?</th>
                         <th className="text-left px-2 py-1.5 text-xs font-mono uppercase"></th>
                     </tr>
                 </thead>
@@ -507,7 +546,29 @@ function FieldsTab({ schema, reload }) {
                             <td className="px-2 py-1.5">{f.label}</td>
                             <td className="px-2 py-1.5 font-mono text-xs">{f.type}</td>
                             <td className="px-2 py-1.5">{f.required ? "yes" : "no"}</td>
-                            <td className="px-2 py-1.5 font-mono text-xs">{(f.options || []).join(", ")}</td>
+                            <td className="px-2 py-1.5 font-mono text-xs" title={(f.options || []).join(", ")}>{(f.options || []).length > 14 ? `${f.options.slice(0, 6).join(", ")} and ${f.options.length - 6} more` : (f.options || []).join(", ")}</td>
+                            <td className="px-2 py-1.5">
+                                {f.id ? (
+                                    <QuestionSectionCell
+                                        value={f.section}
+                                        url={`/admin/visa-products/${schema.visa_product_id}/fields/${f.id}`}
+                                        listId="question-sections"
+                                        onSaved={reload}
+                                        testId={`field-section-${f.field_key}`}
+                                    />
+                                ) : null}
+                            </td>
+                            <td className="px-2 py-1.5">
+                                {f.id ? (
+                                    <ApplicantRulesCell
+                                        value={f.applies_to}
+                                        questions={schema.all_profile_questions}
+                                        url={`/admin/visa-products/${schema.visa_product_id}/fields/${f.id}`}
+                                        onSaved={reload}
+                                        testId={`field-rules-${f.field_key}`}
+                                    />
+                                ) : null}
+                            </td>
                             <td className="px-2 py-1.5 text-right">
                                 <button onClick={() => del(f)} className="text-xs text-ink-muted hover:text-ink inline-flex items-center gap-1" data-testid={`del-field-${f.field_key}`}>
                                     <Trash2 className="w-3 h-3" /> Remove
@@ -515,9 +576,10 @@ function FieldsTab({ schema, reload }) {
                             </td>
                         </tr>
                     ))}
-                    {schema.fields.length === 0 && <tr><td colSpan={6} className="px-2 py-3 text-ink-muted italic">No custom fields.</td></tr>}
+                    {schema.fields.length === 0 && <tr><td colSpan={8} className="px-2 py-3 text-ink-muted italic">No custom fields.</td></tr>}
                 </tbody>
             </table>
+            </div>
 
             <div className="border-t border-border pt-3">
                 <div className="text-xs uppercase font-mono text-ink-muted mb-2">Add from Field Master</div>
@@ -578,6 +640,24 @@ function emptyEditPlanForm(v) {
     };
 }
 
+/** What still has to be corrected before fees can be saved, or null. 0 is a valid fee. */
+function feeProblem({ govt_fee, service_fee, reason }) {
+    for (const [name, value] of [["government fee", govt_fee], ["service fee", service_fee]]) {
+        if (String(value ?? "").trim() === "") return `Enter the ${name}. Type 0 if there is none.`;
+        if (!(Number(value) >= 0)) return `The ${name} cannot be less than 0.`;
+    }
+    const length = reason.trim().length;
+    if (length < FEE_REASON_MIN_LEN) {
+        return `Write a reason of at least ${FEE_REASON_MIN_LEN} characters (now ${length}). Customers see it in the fee change history.`;
+    }
+    return null;
+}
+
+function apiError(e, fallback) {
+    const detail = e?.response?.data?.detail;
+    return (Array.isArray(detail) ? detail[0]?.msg : detail) || fallback;
+}
+
 function VariantsTab({ schema, reload }) {
     const rows = schema.variants || [];
     const [form, setForm] = useState(emptyVariantForm);
@@ -605,10 +685,8 @@ function VariantsTab({ schema, reload }) {
     };
 
     const add = async () => {
-        if (!reasonOk) {
-            toast.error(`Fee reason required (min ${FEE_REASON_MIN_LEN} chars) when creating a priced plan`);
-            return;
-        }
+        const problem = feeProblem(form);
+        if (problem) return toast.error(problem);
         try {
             const { data: created } = await api.post(`/admin/visa-products/${schema.visa_product_id}/variants`, {
                 label: form.label.trim() || undefined,
@@ -630,8 +708,9 @@ function VariantsTab({ schema, reload }) {
             setForm(emptyVariantForm());
             reload();
         } catch (e) {
-            toast.error(e?.response?.data?.detail || "Failed to add plan");
+            toast.error(apiError(e, "Failed to add plan"));
         }
+        return undefined;
     };
 
     const setDefault = async (variantId) => {
@@ -657,10 +736,9 @@ function VariantsTab({ schema, reload }) {
     };
 
     const saveVariantPrice = async () => {
-        if (!pricingFor || !priceReasonOk) {
-            toast.error(`Enter a reason (minimum ${FEE_REASON_MIN_LEN} characters) — shown on the public fee change log`);
-            return;
-        }
+        if (!pricingFor) return undefined;
+        const problem = feeProblem(priceForm);
+        if (problem) return toast.error(problem);
         try {
             await api.post(`/admin/visa-products/${schema.visa_product_id}/variants/${pricingFor}/fees`, {
                 govt_fee: Number(priceForm.govt_fee),
@@ -672,8 +750,9 @@ function VariantsTab({ schema, reload }) {
             closePanels();
             reload();
         } catch (e) {
-            toast.error(e?.response?.data?.detail?.[0]?.msg || e?.response?.data?.detail || "Failed");
+            toast.error(apiError(e, "Failed"));
         }
+        return undefined;
     };
 
     const saveEditPlan = async () => {
@@ -806,9 +885,10 @@ function VariantsTab({ schema, reload }) {
                     </div>
                     <div className="text-xs text-ink-muted">Changing pricing does NOT affect existing cases — snapshot rule §8.3. Reason appears on the customer fee change history page.</div>
                     <div className="grid grid-cols-2 gap-2">
-                        <F label={FEE_LABELS.govt}><input type="number" className={inp} value={priceForm.govt_fee} onChange={(e) => setPriceForm({ ...priceForm, govt_fee: e.target.value })} data-testid="variant-fee-govt" /></F>
-                        <F label={FEE_LABELS.service}><input type="number" className={inp} value={priceForm.service_fee} onChange={(e) => setPriceForm({ ...priceForm, service_fee: e.target.value })} data-testid="variant-fee-service" /></F>
+                        <F label={FEE_LABELS.govt}><input type="number" min="0" className={inp} value={priceForm.govt_fee} onChange={(e) => setPriceForm({ ...priceForm, govt_fee: e.target.value })} data-testid="variant-fee-govt" /></F>
+                        <F label={FEE_LABELS.service}><input type="number" min="0" className={inp} value={priceForm.service_fee} onChange={(e) => setPriceForm({ ...priceForm, service_fee: e.target.value })} data-testid="variant-fee-service" /></F>
                     </div>
+                    <p className="text-[11px] text-ink-muted" data-testid="variant-fee-zero-note">0 is allowed, for example when the government does not charge a fee.</p>
                     <F label="Reason for fee change (required, public)">
                         <textarea
                             className={inp}
@@ -818,7 +898,7 @@ function VariantsTab({ schema, reload }) {
                             placeholder="e.g. Govt fee updated by the Consulate"
                             data-testid="variant-fee-reason"
                         />
-                        <div className="mt-1 text-[11px] font-mono text-ink-muted" data-testid="variant-fee-reason-guideline">
+                        <div className={`mt-1 text-[11px] font-mono ${priceReasonLen && !priceReasonOk ? "text-danger" : "text-ink-muted"}`} data-testid="variant-fee-reason-guideline">
                             {priceReasonOk ? `Ready (${priceReasonLen}/${FEE_REASON_MIN_LEN})` : `Minimum ${FEE_REASON_MIN_LEN} characters (${priceReasonLen}/${FEE_REASON_MIN_LEN})`}
                         </div>
                     </F>
@@ -831,8 +911,7 @@ function VariantsTab({ schema, reload }) {
                             <button type="button" className="text-sm px-3 py-1.5 border border-border rounded-sm" onClick={closePanels}>Cancel</button>
                             <button
                                 type="button"
-                                disabled={!priceReasonOk}
-                                className="text-sm px-3 py-1.5 bg-navy text-white rounded-sm disabled:opacity-40 disabled:cursor-not-allowed"
+                                className="text-sm px-3 py-1.5 bg-navy text-white rounded-sm hover:bg-navy-hover"
                                 data-testid="variant-fee-save"
                                 onClick={saveVariantPrice}
                             >
@@ -859,8 +938,8 @@ function VariantsTab({ schema, reload }) {
                     <F label="Max stay (days)"><input type="number" className={inp} value={form.max_stay_days} onChange={(e) => setForm({ ...form, max_stay_days: Number(e.target.value) })} /></F>
                     <F label="Processing (days)"><input type="number" className={inp} value={form.processing_time_days} onChange={(e) => setForm({ ...form, processing_time_days: Number(e.target.value) })} /></F>
                     <F label="Display order"><input type="number" className={inp} value={form.display_order} onChange={(e) => setForm({ ...form, display_order: Number(e.target.value) })} /></F>
-                    <F label={FEE_LABELS.govt}><input type="number" className={inp} value={form.govt_fee} onChange={(e) => setForm({ ...form, govt_fee: e.target.value })} /></F>
-                    <F label={FEE_LABELS.service}><input type="number" className={inp} value={form.service_fee} onChange={(e) => setForm({ ...form, service_fee: e.target.value })} /></F>
+                    <F label={FEE_LABELS.govt}><input type="number" min="0" className={inp} value={form.govt_fee} onChange={(e) => setForm({ ...form, govt_fee: e.target.value })} /></F>
+                    <F label={FEE_LABELS.service}><input type="number" min="0" className={inp} value={form.service_fee} onChange={(e) => setForm({ ...form, service_fee: e.target.value })} /></F>
                 </div>
                 <label className="text-xs flex items-center gap-1.5">
                     <input type="checkbox" checked={form.is_default} onChange={(e) => setForm({ ...form, is_default: e.target.checked })} />
@@ -868,12 +947,12 @@ function VariantsTab({ schema, reload }) {
                 </label>
                 <F label="Fee reason (required, public)">
                     <textarea className={inp} rows={2} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} data-testid="variant-add-fee-reason" />
-                    <div className="mt-1 text-[11px] font-mono text-ink-muted" data-testid="variant-add-fee-reason-guideline">
+                    <div className={`mt-1 text-[11px] font-mono ${reasonLen && !reasonOk ? "text-danger" : "text-ink-muted"}`} data-testid="variant-add-fee-reason-guideline">
                         {reasonOk ? `Ready (${reasonLen}/${FEE_REASON_MIN_LEN})` : `Minimum ${FEE_REASON_MIN_LEN} characters (${reasonLen}/${FEE_REASON_MIN_LEN})`}
                     </div>
                 </F>
                 <div className="flex justify-end">
-                    <button type="button" disabled={!reasonOk} onClick={add} className="text-sm px-3 py-1.5 bg-navy text-white rounded-sm hover:bg-navy-hover disabled:opacity-40" data-testid="variant-add-btn">
+                    <button type="button" onClick={add} className="text-sm px-3 py-1.5 bg-navy text-white rounded-sm hover:bg-navy-hover" data-testid="variant-add-btn">
                         Add plan
                     </button>
                 </div>

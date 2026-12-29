@@ -9,7 +9,7 @@ import {
   Briefcase, Home, LogOut, UserRound, X, Menu, ChevronRight,
   Search, ShieldCheck, Mail, Phone, MessageCircle, MapPin,
 } from "lucide-react";
-import { clearSession, getUser } from "@/lib/session";
+import { signOut, getUser } from "@/lib/session";
 import { signOutCustomer } from "@/lib/firebase";
 import { SUPPORT, cn } from "@/lib/utils";
 import NotificationBell from "@/components/customer/notification-bell";
@@ -111,7 +111,7 @@ export default function CustomerShell({ children }) {
 
   const logout = async () => {
     await signOutCustomer();
-    clearSession();
+    signOut();
     track("logout");
     setUser(null);
     router.push("/");
@@ -463,7 +463,8 @@ export default function CustomerShell({ children }) {
         <FooterContent />
       </footer>
 
-      <nav
+      {/* An application has its own buttons at the bottom; the menu at the top stays */}
+      {pathname.startsWith("/apply/") ? null : <nav
         className="md:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40"
         aria-label="Mobile navigation"
       >
@@ -491,7 +492,7 @@ export default function CustomerShell({ children }) {
             testid="mobile-nav-apps"
           />
         </div>
-      </nav>
+      </nav>}
     </div>
   );
 }

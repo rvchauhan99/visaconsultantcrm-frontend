@@ -5,6 +5,7 @@ export const VISA_FORMAT_OPTIONS = [
   { value: "visa_on_arrival", label: "Visa on Arrival" },
   { value: "e_visa", label: "e-Visa" },
   { value: "sticker_visa", label: "Sticker Visa" },
+  { value: "arrival_card", label: "Arrival Card" },
 ]
 
 export const DEFAULT_VISA_FORMAT = "e_visa"

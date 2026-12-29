@@ -24,7 +24,8 @@ export function useVisaProduct(productId, variantId = null) {
       return r.data;
     },
     enabled: Boolean(productId),
-    retry: (count, err) => (err?.response?.status === 404 ? false : count < 1),
+    // 404 (visa gone) and 400 (plan gone) will not change on a second try
+    retry: (count, err) => ([400, 404].includes(err?.response?.status) ? false : count < 1),
   });
 }
 
