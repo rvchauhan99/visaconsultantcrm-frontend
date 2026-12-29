@@ -64,6 +64,9 @@ function bindSubmit(handler) {
   };
 }
 
+// Test server only: it sends no email, so the screen shows the code the API returns
+const SHOW_TEST_CODES = process.env.NEXT_PUBLIC_SHOW_TEST_CODES === "true";
+
 export default function AuthPage() {
   const router = useRouter();
   const reduce = useReducedMotion();
@@ -78,6 +81,7 @@ export default function AuthPage() {
   const [newPassword, setNewPassword] = useState("");
   const [newPasswordConfirm, setNewPasswordConfirm] = useState("");
   const [pendingToken, setPendingToken] = useState("");
+  const [testCode, setTestCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -95,6 +99,11 @@ export default function AuthPage() {
     return () => clearInterval(timer);
   }, [resendCooldown]);
 
+  // The next step is shorter than the form: without this its code boxes end up above the screen
+  useEffect(() => {
+    if (step !== "form") window.scrollTo(0, 0);
+  }, [step]);
+
   const startResendCooldown = useCallback(() => {
     setResendCooldown(RESEND_COOLDOWN);
   }, []);
@@ -106,6 +115,7 @@ export default function AuthPage() {
     setNewPassword("");
     setNewPasswordConfirm("");
     setPendingToken("");
+    setTestCode("");
   };
 
   const finishAuth = (token, user, successMessage) => {
@@ -166,6 +176,7 @@ export default function AuthPage() {
       }
 
       setPendingToken(r.data.pending_token);
+      setTestCode(r.data.debug_code || "");
       setEmail(r.data.email || email);
       setStep("verify-signup");
       startResendCooldown();
@@ -179,6 +190,7 @@ export default function AuthPage() {
         && detail?.code === "email_verification_required"
       ) {
         setPendingToken(detail.pending_token);
+        setTestCode(detail.debug_code || "");
         setEmail(detail.email || email);
         setStep("verify-signup");
         startResendCooldown();
@@ -216,7 +228,8 @@ export default function AuthPage() {
     if (resendCooldown > 0 || !pendingToken) return;
     setBusy(true);
     try {
-      await api.post("/auth/customer/register/resend-otp", { pending_token: pendingToken });
+      const r = await api.post("/auth/customer/register/resend-otp", { pending_token: pendingToken });
+      setTestCode(r.data.debug_code || "");
       startResendCooldown();
       toast.success("Verification code resent");
     } catch (err) {
@@ -518,6 +531,11 @@ export default function AuthPage() {
                 exit={{ opacity: 0 }}
               >
                 <form onSubmit={bindSubmit(verifySignupOtp)} className="space-y-6">
+                {SHOW_TEST_CODES && testCode && (
+                  <p className="rounded-xl border border-border bg-white/70 px-4 py-3 text-center text-sm text-ink" data-testid="auth-test-code">
+                    Test site: no email is sent. Your code is <strong className="tracking-widest">{testCode}</strong>
+                  </p>
+                )}
                 <div className="flex justify-center">
                   <InputOTP
                     maxLength={6}

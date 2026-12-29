@@ -1,0 +1,35 @@
+{
+	admin off
+	auto_https off
+}
+
+(common) {
+	encode gzip
+	# A test site must not show up in search results
+	header X-Robots-Tag "noindex, nofollow"
+	handle /api/* {
+		reverse_proxy api:8080 {
+			# The visitor's own address, for the rate limits
+			header_up X-Forwarded-For {http.request.header.Cf-Connecting-Ip}
+			header_up X-Forwarded-Proto https
+		}
+	}
+}
+
+# Customer website
+:8081 {
+	import common
+	handle {
+		reverse_proxy customer:3000
+	}
+}
+
+# CRM
+:8082 {
+	import common
+	handle {
+		root * /srv/crm
+		try_files {path} /index.html
+		file_server
+	}
+}

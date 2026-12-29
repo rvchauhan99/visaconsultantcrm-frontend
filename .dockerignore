@@ -1,0 +1,21 @@
+# Used by the test server image only; production is on Vercel.
+.git/
+.github/
+.cursor/
+customer-cra/
+docs/
+qa-evidence/
+test_reports/
+**/node_modules/
+**/.next/
+**/build/
+**/coverage/
+**/.env
+**/.env.*
+**/e2e/
+**/*.test.js
+**/*.spec.js
+customer/scripts/
+**/*.md
+**/*.log
+**/.DS_Store

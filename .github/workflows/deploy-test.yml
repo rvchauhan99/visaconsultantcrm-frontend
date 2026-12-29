@@ -1,0 +1,44 @@
+# Every push to newtheme goes to the test server. Production is on Vercel.
+name: Deploy test
+
+on:
+  push:
+    branches: [newtheme]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-test
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Website and CRM to the test server
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash  # with pipefail, so a failed deploy fails the job
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          KEY: ${{ secrets.TEST_VPS_SSH_KEY }}
+          KNOWN: ${{ secrets.TEST_VPS_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$KEY" > ~/.ssh/key; printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts)
+          (umask 077; printf 'Host test\n HostName %s\n Port %s\n User root\n IdentityFile ~/.ssh/key\n IdentitiesOnly yes\n BatchMode yes\n ConnectTimeout 20\n ServerAliveInterval 30\n' \
+            '${{ secrets.TEST_VPS_HOST }}' '${{ secrets.TEST_VPS_PORT }}' > ~/.ssh/config)
+
+      - name: Copy source
+        run: rsync -az --delete --exclude '.git/' --exclude '.env' --exclude '.env.*' --exclude 'node_modules/' ./ test:frontend/
+
+      - name: Build and start
+        run: ssh test 'deploy web' | tee out.txt
+
+      - name: Links
+        run: '{ echo "### Test server"; grep https:// out.txt | sed "s/^/- /"; } >> "$GITHUB_STEP_SUMMARY"'
