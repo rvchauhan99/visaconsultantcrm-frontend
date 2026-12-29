@@ -9,7 +9,7 @@ export function Section({ id, title, intro, aside, center = false, className, ch
       <div className={cn("flex items-end justify-between gap-4", center && "justify-center text-center")}>
         <div>
           <h2 data-heading className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">{title}</h2>
-          <div data-accent className="w-12 h-1 bg-visa rounded-full mt-2" aria-hidden="true" />
+          <div data-accent className={cn("w-12 h-1 bg-visa rounded-full mt-2", center && "mx-auto")} aria-hidden="true" />
           {intro ? <p className="text-xs sm:text-sm text-slate-500 mt-3 leading-relaxed">{intro}</p> : null}
         </div>
         {aside}

@@ -1856,9 +1856,9 @@ function DocUploader({ doc, value, onUpload }) {
   if (value) {
     return (
       <div className="px-4 py-3 bg-teal/5 border border-teal/20 rounded-xl" data-testid={`upload-${doc.doc_key}`}>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-2">
           <CheckCircle2 className="w-4 h-4 text-teal shrink-0" aria-hidden="true" />
-          <div className="flex-1 min-w-0">
+          <div className="flex-1 min-w-[70%] sm:min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-medium text-sm text-navy truncate">{doc.name}</span>
               <Stamp tone="success" size="sm">Uploaded</Stamp>
@@ -1868,7 +1868,7 @@ function DocUploader({ doc, value, onUpload }) {
               {value.from_vault && <span className="text-ink-muted ml-1">(from vault)</span>}
             </p>
           </div>
-          <div className="shrink-0 flex items-center gap-1.5">
+          <div className="w-full sm:w-auto shrink-0 flex items-center justify-end gap-1.5">
             <DocumentActions
               fileUrl={value.file_url}
               filename={value.filename}
