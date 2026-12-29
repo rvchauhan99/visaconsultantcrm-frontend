@@ -14,6 +14,7 @@ import {
   Copy,
   ExternalLink,
   FileText,
+  Info,
   Loader2,
   Pencil,
   Plus,
@@ -1154,6 +1155,12 @@ export default function ApplyPageInner() {
         </div>}
 
         <div className="p-5 md:p-8 pt-6">
+          {schema.apply_notice ? (
+            <p className="mb-6 flex gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm leading-relaxed text-ink" data-testid="apply-notice">
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+              <span className="min-w-0 break-words">{schema.apply_notice}</span>
+            </p>
+          ) : null}
           <div className="min-h-[300px]">
               <div key={currentStepKey}>
                 {currentStepKey === "traveler" && isArrivalCard(schema) && (

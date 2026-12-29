@@ -104,7 +104,7 @@ export function ProductApplyFlow({ productId, schema }) {
     if (wrong) return toast.error(wrong);
     setSaving(true);
     try {
-      const r = await api.put(`/admin/visa-products/${productId}/apply-flow`, { flow: config.flow, questions: config.questions });
+      const r = await api.put(`/admin/visa-products/${productId}/apply-flow`, { flow: config.flow, questions: config.questions, notice: config.notice });
       setConfig(r.data);
       setDirty(false);
       toast.success("Saved. New applications use this.");
@@ -150,6 +150,18 @@ export function ProductApplyFlow({ productId, schema }) {
             </label>
           ))}
         </div>
+        <label className="block">
+          <span className="text-sm font-medium">Important note</span>
+          <span className="block text-xs text-ink-muted mt-0.5">Shown on top of the application, for example another document the customer needs. Leave it empty to show nothing.</span>
+          <textarea
+            rows={3}
+            maxLength={400}
+            value={config.notice || ""}
+            onChange={(e) => change({ notice: e.target.value })}
+            className="mt-2 w-full border border-border rounded-sm px-3 py-2 text-sm bg-white"
+            data-testid="apply-flow-notice"
+          />
+        </label>
       </div>
 
       {config.flow === "eligibility" ? (
